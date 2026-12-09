@@ -2,6 +2,8 @@
 __pycache__/
 *.py[codz]
 *$py.class
+
+# C extensions
 *.so
 
 # Distribution / packaging
@@ -52,6 +54,8 @@ cover/
 # Translations
 *.mo
 *.pot
+
+# Django stuff:
 *.log
 local_settings.py
 db.sqlite3
@@ -145,6 +149,8 @@ activemq-data/
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
 .venv
 env/
@@ -212,3 +218,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# macOS
+.DS_Store
+
+# Additional local and sensitive files
+__pycache__/
+.env.*
+!.env.example
+
+# Additional local and sensitive files
+__pycache__/
+.env.*
+!.env.example

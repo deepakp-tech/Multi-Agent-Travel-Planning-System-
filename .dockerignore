@@ -1,0 +1,17 @@
+# Environments
+.env
+.env.*
+.venv
+env/
+venv/
+venv
+ENV/
+env.bak/
+venv.bak/
+
+# Version control & OS metadata
+.git
+.DS_Store
+
+# Python cache
+__pycache__
