@@ -1,12 +1,13 @@
 """Smoke tests: settings, graph compilation and startup helpers, all without API keys."""
 
 import pytest
-from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import ValidationError
 
 from app.config import Settings
 from app.graph.builder import build_graph
+from app.llm import Models
+from tests.fakes import FakeChatModel, fake_settings
 
 ALL_ENV_KEYS = (
     "GROQ_API_KEY",
@@ -61,13 +62,12 @@ def test_postgres_url_adds_sslmode(clean_env, url, expected):
 
 
 def test_graph_compiles_without_keys(clean_env):
-    graph = build_graph(GenericFakeChatModel(messages=iter([])), {}, InMemorySaver())
+    graph = build_graph(Models.single(FakeChatModel()), {}, InMemorySaver(), fake_settings())
     assert set(graph.get_graph().nodes) >= {
+        "guardrail",
+        "blocked",
         "supervisor",
-        "guardrail_blocked",
-        "flight_agent",
-        "hotel_agent",
-        "weather_agent",
+        "specialist",
         "budget_agent",
         "itinerary_agent",
         "human_approval",

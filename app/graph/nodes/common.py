@@ -6,20 +6,9 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 
 logger = logging.getLogger("app.graph")
-
-AGENT_ORDER = [
-    "flight_agent",
-    "hotel_agent",
-    "weather_agent",
-    "budget_agent",
-    "itinerary_agent",
-]
-KNOWN_AGENTS = set(AGENT_ORDER)
 
 Node = Callable[[Any], Awaitable[dict[str, Any]]]
 
@@ -39,39 +28,67 @@ def logged_node(name: str, node: Node):
 
     async def wrapper(state, config: RunnableConfig):
         label = run_label(config)
+        # Parallel Send branches share a node name; add the task so they can be told apart.
+        shown = f"{name}:{state['task']}" if isinstance(state, dict) and "task" in state else name
         started = time.perf_counter()
-        logger.info("[%s] node_start %s", label, name)
+        logger.info("[%s] node_start %s", label, shown)
         try:
             return await node(state)
         finally:
-            logger.info("[%s] node_end   %s %.1fs", label, name, time.perf_counter() - started)
+            logger.info("[%s] node_end   %s %.1fs", label, shown, time.perf_counter() - started)
 
     wrapper.__name__ = name
     return wrapper
 
 
-async def llm_text(llm: BaseChatModel, system_prompt: str, user_prompt: str) -> str:
-    response = await llm.ainvoke(
-        [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)]
-    )
-    return str(response.content)
+def constraints_text(state) -> str:
+    """Trip constraints as compact JSON for prompts (unknown fields left out)."""
+    constraints = state.get("trip_constraints") or {}
+    known = {key: value for key, value in constraints.items() if value not in (None, [], "")}
+    return json.dumps(known, ensure_ascii=False) if known else "none stated"
 
 
-def json_from_llm(text: str) -> dict[str, Any]:
-    """Extract the first complete JSON object returned by the model (replaced in Step 3)."""
-    start = text.find("{")
-    end = text.rfind("}")
-    if start == -1 or end == -1 or end < start:
-        raise ValueError("The model did not return a JSON object.")
-    return json.loads(text[start : end + 1])
+def numbered_facts(results: dict[str, dict]) -> list[tuple[str, str, dict]]:
+    """(fact_id, agent, fact) for every specialist fact, numbered F1, F2, ... in order."""
+    facts = [(agent, fact) for agent, r in results.items() for fact in r.get("facts", [])]
+    return [(f"F{i}", agent, fact) for i, (agent, fact) in enumerate(facts, start=1)]
 
 
-def empty_constraints() -> dict[str, Any]:
-    return {
-        "destination": "",
-        "origin": "",
-        "duration": "",
-        "budget": "",
-        "travel_style": "",
-        "special_preferences": [],
-    }
+def results_text(state) -> str:
+    """Specialist results for prompts: summary + numbered, sourced facts, never raw output."""
+    results = state.get("results") or {}
+    ids = {id(fact): fact_id for fact_id, _, fact in numbered_facts(results)}
+    blocks = []
+    for agent, result in results.items():
+        lines = [f"[{agent}] status={result.get('status')}"]
+        if result.get("summary"):
+            lines.append(result["summary"])
+        lines += [
+            f"- {ids[id(f)]}: {f['text']} (source: {f['source']})" for f in result.get("facts", [])
+        ]
+        if result.get("error"):
+            lines.append(f"Not available: {result['error']}")
+        blocks.append("\n".join(lines))
+    return "\n\n".join(blocks) or "No specialist results."
+
+
+def _money(amount: float | None, currency: str) -> str:
+    return "not available" if amount is None else f"{currency} {amount:,.0f}"
+
+
+def budget_text(budget: dict | None) -> str:
+    """Budget lines, each labelled "from tool" (with its source) or "estimate"."""
+    if not budget:
+        return "No budget estimate."
+    currency = budget.get("currency", "")
+    lines = []
+    for line in budget.get("lines", []):
+        label = "from tool" if line["basis"] == "from_tool" else "estimate"
+        source = f", {line['source']}" if line.get("source") else ""
+        lines.append(f"- {line['item']}: {_money(line['amount'], currency)} ({label}{source})")
+    lines.append(f"Total: {_money(budget.get('total'), currency)} (computed from the lines above)")
+    if budget.get("verdict"):
+        lines.append(f"Fits the budget: {budget['verdict']}")
+    if budget.get("notes"):
+        lines.append(f"Notes: {budget['notes']}")
+    return "\n".join(lines)

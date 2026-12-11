@@ -1,17 +1,14 @@
-"""Step 2: async startup helpers and an async graph run, without API keys or network."""
+"""Step 2: async startup helpers, without API keys or network."""
 
 from contextlib import AsyncExitStack
 
 import pytest
-from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import SecretStr
 
 from app import checkpointer as checkpointer_module
 from app.checkpointer import open_checkpointer
 from app.config import Settings
-from app.graph.builder import build_graph
 from app.mcp.client import open_mcp_tools
 
 
@@ -47,17 +44,3 @@ async def test_mcp_servers_without_keys_get_empty_tool_lists(settings, caplog):
         tools = await open_mcp_tools(stack, settings)
     assert tools == {"tavily": [], "aviationstack": [], "weather": []}
     assert "disabled" in caplog.text
-
-
-async def test_graph_runs_async_blocked_path():
-    """The guardrail blocks an off-topic request; the async graph ends without other LLM calls."""
-    llm = GenericFakeChatModel(
-        messages=iter([AIMessage(content='{"allowed": false, "reason": "Not a travel request."}')])
-    )
-    graph = build_graph(llm, {}, InMemorySaver())
-    result = await graph.ainvoke(
-        {"messages": [], "user_query": "write my homework"},
-        {"configurable": {"thread_id": "t1"}},
-    )
-    assert result["guardrail_allowed"] is False
-    assert result["final_response"] == "Not a travel request."

@@ -1,14 +1,12 @@
-"""Response node for requests blocked by the guardrail."""
+"""Response node for requests the guardrail did not allow."""
 
 from langchain_core.messages import AIMessage
 
 from app.graph.state import TravelState
 
+DEFAULT_REASON = "This request was blocked by the travel input guardrail."
 
-async def guardrail_blocked_agent(state: TravelState):
-    reason = (
-        state.get("final_response")
-        or state.get("guardrail_reason")
-        or "This request was blocked by the travel input guardrail."
-    )
+
+async def blocked(state: TravelState):
+    reason = state.get("guardrail_reason") or DEFAULT_REASON
     return {"final_response": reason, "messages": [AIMessage(content=reason)]}

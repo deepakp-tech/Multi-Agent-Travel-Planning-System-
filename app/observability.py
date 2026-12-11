@@ -10,6 +10,7 @@ the current node to the callback metadata, so each LLM call is logged with:
 """
 
 import contextlib
+import json
 import logging
 import time
 from typing import Any
@@ -34,17 +35,46 @@ def configure_logging(level: int = logging.INFO) -> None:
 
 
 def _node_name(metadata: dict[str, Any] | None) -> str:
-    """Outermost graph node for this call (e.g. 'specialist' even inside a nested agent)."""
+    """Outermost graph node for this call, plus the agent inside it when that differs.
+
+    e.g. "supervisor", or "specialist:hotel_agent" for a create_agent run inside the
+    parallel specialist node (create_agent tags its calls with lc_agent_name).
+    """
     metadata = metadata or {}
     namespace = metadata.get("langgraph_checkpoint_ns") or ""
-    if namespace:
-        return namespace.split("|")[0].split(":")[0]
-    return metadata.get("langgraph_node", "unknown")
+    node = (
+        namespace.split("|")[0].split(":")[0]
+        if namespace
+        else metadata.get("langgraph_node", "unknown")
+    )
+    agent = metadata.get("lc_agent_name")
+    return f"{node}:{agent}" if agent and agent != node else node
 
 
-def _estimate_tokens(messages: list[BaseMessage]) -> int:
-    chars = sum(len(str(message.content)) for message in messages)
+def _estimate_tokens(messages: list[BaseMessage], invocation_params: dict[str, Any]) -> int:
+    """~chars/4 over what is actually sent: messages, tool calls, and the JSON schema
+    (response_format) and tool definitions, which travel outside the messages."""
+    chars = sum(
+        len(str(message.content)) + len(str(getattr(message, "tool_calls", "") or ""))
+        for message in messages
+    )
+    for key in ("response_format", "tools"):
+        if invocation_params.get(key):
+            chars += len(json.dumps(invocation_params[key], default=str))
     return chars // 4
+
+
+def provider_error_code(error: BaseException) -> str:
+    """The provider's machine-readable error code (e.g. "tool_use_failed"), if any.
+
+    Safe to log, unlike the message, which can contain organization IDs.
+    """
+    body = getattr(error, "body", None)
+    if isinstance(body, dict):
+        inner = body.get("error", body)
+        if isinstance(inner, dict) and inner.get("code"):
+            return str(inner["code"])
+    return "-"
 
 
 class TokenUsageLogger(AsyncCallbackHandler):
@@ -65,7 +95,8 @@ class TokenUsageLogger(AsyncCallbackHandler):
         **kwargs: Any,
     ) -> None:
         node = _node_name(metadata)
-        estimate = _estimate_tokens(messages[0]) if messages else 0
+        params = kwargs.get("invocation_params") or {}
+        estimate = _estimate_tokens(messages[0], params) if messages else 0
         self._calls[run_id] = (node, estimate, time.perf_counter())
         logger.info("[%s] llm_start node=%s est_in=%d", self.run_label, node, estimate)
 
@@ -92,11 +123,12 @@ class TokenUsageLogger(AsyncCallbackHandler):
     async def on_llm_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
         node, estimate, started = self._calls.pop(run_id, ("unknown", 0, time.perf_counter()))
         logger.warning(
-            "[%s] llm_error node=%s est_in=%d status=%s error=%s %.1fs",
+            "[%s] llm_error node=%s est_in=%d status=%s code=%s error=%s %.1fs",
             self.run_label,
             node,
             estimate,
             getattr(error, "status_code", "-"),
+            provider_error_code(error),
             type(error).__name__,
             time.perf_counter() - started,
         )

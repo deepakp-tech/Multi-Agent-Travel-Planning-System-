@@ -1,151 +1,67 @@
-"""Supervisor node with the input guardrail (split into its own node in Step 3)."""
+"""Supervisor: picks the specialists and extracts typed trip constraints.
+
+Runs only after the guardrail has allowed the request. One structured call replaces
+the old free-text JSON parsing and the separate "extract the destination" call the
+weather agent used to make.
+"""
 
 import logging
+from datetime import date
 
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
-from app.graph.nodes.common import (
-    AGENT_ORDER,
-    KNOWN_AGENTS,
-    empty_constraints,
-    json_from_llm,
-    llm_text,
-)
 from app.graph.state import TravelState
+from app.schemas import SupervisorPlan
 
 logger = logging.getLogger(__name__)
 
-GUARDRAIL_PROMPT = """
-Determine whether the following request belongs to travel planning or travel
-information. Valid requests can include destinations, flights, hotels, weather,
-budgets, visas, transportation, sightseeing, food, packing, or itineraries.
+SUPERVISOR_SYSTEM = """\
+You are the supervisor of a travel-planning team. Today is {today}.
 
-Block clearly unrelated requests and requests asking for harmful or illegal
-instructions. Do not block a valid travel request merely because some details
-are missing.
+1. Choose the specialists this request needs:
+   - flight_agent: getting there by air (flights, airports, airlines, routes)
+   - hotel_agent: where to stay
+   - weather_agent: weather, season, forecast, what to pack
+   A full trip plan usually needs all three. Leave flight_agent out when no origin is
+   given and the user does not ask about flights.
+   A budget check and the itinerary always run afterwards; do not choose them.
 
-Return strict JSON only:
-{{
-  "allowed": true,
-  "reason": ""
-}}
+2. Extract the trip constraints exactly as the user stated them. Use null for anything
+   not stated; never guess. Resolve relative dates ("next Friday") against today.
+   budget_currency is an ISO 4217 code (₹, Rs or rupees -> INR). budget_scope is
+   "per_person" only if the user says so; a budget for a group is "total".
 
-User request:
-{query}
-"""
-
-SUPERVISOR_PROMPT = """
-You are the supervisor of a multi-agent travel-planning system.
-Choose only the specialist agents needed for the request.
-
-Available agents:
-- flight_agent: flights, airports, airlines, routes, airfare, or booking advice
-- hotel_agent: hotels, accommodation, neighborhoods, or places to stay
-- weather_agent: weather, climate, season, forecast, or packing advice
-- budget_agent: cost, affordability, price limits, or budget feasibility
-- itinerary_agent: creates the integrated travel plan and must always be included
-
-Return strict JSON only using this schema:
-{{
-  "selected_agents": [
-    "flight_agent", "hotel_agent", "weather_agent", "budget_agent", "itinerary_agent"
-  ],
-  "trip_constraints": {{
-    "destination": "",
-    "origin": "",
-    "duration": "",
-    "budget": "",
-    "travel_style": "",
-    "special_preferences": []
-  }},
-  "reasoning": ""
-}}
-
-User request:
-{query}
-"""
+3. Write `reasoning` as one short sentence."""
 
 
 def make_supervisor_node(llm: BaseChatModel):
-    async def supervisor_agent(state: TravelState):
-        query = state["user_query"]
-        llm_calls = state.get("llm_calls", 0)
+    # Only malformed output is retried. Other errors (rate limits, outages) propagate:
+    # silently running every agent with empty constraints would hide the failure.
+    planner = llm.with_structured_output(
+        SupervisorPlan, method="json_schema", strict=True
+    ).with_retry(retry_if_exception_type=(OutputParserException,), stop_after_attempt=2)
 
-        # Fail open on parser/model errors (original behaviour; fixed in Step 3).
-        try:
-            guardrail_raw = await llm_text(
-                llm,
-                "You are the input guardrail for a travel-planning application. "
-                "Return strict JSON only.",
-                GUARDRAIL_PROMPT.format(query=query),
-            )
-            guardrail_result = json_from_llm(guardrail_raw)
-            allowed = bool(guardrail_result.get("allowed", True))
-            guardrail_reason = str(guardrail_result.get("reason", "")).strip()
-            llm_calls += 1
-        except Exception as exc:
-            logger.warning("Guardrail fallback used: %s", type(exc).__name__)
-            allowed = True
-            guardrail_reason = "Guardrail validation fallback allowed the request."
-
-        if not allowed:
-            reason = guardrail_reason or (
-                "TripMate AI can only help with travel-planning requests. "
-                "Please ask about a destination, flight, hotel, weather, budget, "
-                "or itinerary."
-            )
-            return {
-                "guardrail_allowed": False,
-                "guardrail_reason": reason,
-                "selected_agents": [],
-                "trip_constraints": empty_constraints(),
-                "supervisor_reasoning": reason,
-                "final_response": reason,
-                "messages": [AIMessage(content=f"Guardrail blocked request: {reason}")],
-                "llm_calls": llm_calls,
-            }
-
-        try:
-            supervisor_raw = await llm_text(
-                llm,
-                "You route work to travel specialist agents. Return strict JSON only.",
-                SUPERVISOR_PROMPT.format(query=query),
-            )
-            parsed = json_from_llm(supervisor_raw)
-            requested_agents = parsed.get("selected_agents", [])
-            selected_agents = [
-                name for name in AGENT_ORDER if name in requested_agents and name in KNOWN_AGENTS
+    async def supervisor(state: TravelState):
+        plan: SupervisorPlan = await planner.ainvoke(
+            [
+                SystemMessage(content=SUPERVISOR_SYSTEM.format(today=date.today().isoformat())),
+                HumanMessage(content=f"<user_request>\n{state['user_query']}\n</user_request>"),
             ]
-
-            # The itinerary agent integrates whichever specialist results were selected.
-            if "itinerary_agent" not in selected_agents:
-                selected_agents.append("itinerary_agent")
-
-            constraints = empty_constraints()
-            parsed_constraints = parsed.get("trip_constraints", {})
-            if isinstance(parsed_constraints, dict):
-                constraints.update(parsed_constraints)
-
-            reasoning = str(parsed.get("reasoning", "")).strip()
-            llm_calls += 1
-        except Exception as exc:
-            logger.warning("Supervisor fallback used: %s", type(exc).__name__)
-            selected_agents = AGENT_ORDER.copy()
-            constraints = empty_constraints()
-            reasoning = (
-                "Supervisor parsing failed, so the original full travel workflow "
-                "was selected as a safe fallback."
-            )
-
+        )
+        logger.info(
+            "Supervisor plan: agents=%s destination=%s budget=%s %s",
+            plan.selected_agents,
+            plan.constraints.destination,
+            plan.constraints.budget_amount,
+            plan.constraints.budget_currency,
+        )
         return {
-            "guardrail_allowed": True,
-            "guardrail_reason": guardrail_reason,
-            "selected_agents": selected_agents,
-            "trip_constraints": constraints,
-            "supervisor_reasoning": reasoning,
+            "selected_agents": list(plan.selected_agents),
+            "trip_constraints": plan.constraints.model_dump(mode="json"),
+            "supervisor_reasoning": plan.reasoning.strip(),
             "messages": [AIMessage(content="Supervisor created the agent plan.")],
-            "llm_calls": llm_calls,
         }
 
-    return supervisor_agent
+    return supervisor

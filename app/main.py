@@ -21,7 +21,7 @@ from app.api.routes import router
 from app.checkpointer import open_checkpointer
 from app.config import PROJECT_ROOT, configure_ssl, get_settings
 from app.graph.builder import build_graph
-from app.llm import get_llm
+from app.llm import get_models
 from app.mcp.client import open_mcp_tools
 from app.observability import configure_logging
 
@@ -39,8 +39,16 @@ async def lifespan(app: FastAPI):
 
         app.state.storage = storage
         app.state.mcp_tools = mcp_tools
-        app.state.graph = build_graph(get_llm(), mcp_tools, checkpointer)
-        logger.info("Startup complete: model=%s storage=%s", settings.agent_model, storage)
+        app.state.graph = build_graph(get_models(settings), mcp_tools, checkpointer, settings)
+        logger.info(
+            "Startup complete: agent_model=%s specialist_model=%s guardrail_model=%s "
+            "llm_concurrency=%d storage=%s",
+            settings.agent_model,
+            settings.specialist_model,
+            settings.guardrail_model,
+            settings.llm_concurrency,
+            storage,
+        )
         yield
         logger.info("Shutting down: closing MCP sessions and database pool")
 

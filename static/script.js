@@ -10,6 +10,12 @@ const AGENT_LABELS = {
   itinerary_agent: "🗓️ Itinerary Agent"
 };
 
+// Server errors carry a generic message plus a request ID that matches the server log.
+function withRequestId(data, fallback) {
+  const message = data.error || fallback;
+  return data.request_id ? `${message} (request ID: ${data.request_id})` : message;
+}
+
 function setPrompt(text) {
   document.getElementById("userInput").value = text;
 }
@@ -149,7 +155,7 @@ async function sendMessage() {
     const data = await response.json();
 
     if (!response.ok || !data.success) {
-      throw new Error(data.error || "Something went wrong.");
+      throw new Error(withRequestId(data, "Something went wrong."));
     }
 
     currentThreadId = data.thread_id;
@@ -206,7 +212,7 @@ async function submitApproval(approved) {
     const data = await response.json();
 
     if (!response.ok || !data.success) {
-      throw new Error(data.error || "Could not resume the travel workflow.");
+      throw new Error(withRequestId(data, "Could not resume the travel workflow."));
     }
 
     showWorkflow(data);

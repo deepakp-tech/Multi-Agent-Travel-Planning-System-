@@ -13,7 +13,8 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from app.config import PROJECT_ROOT
-from app.graph.nodes.common import empty_constraints
+from app.graph.nodes.common import budget_text
+from app.llm import LLMBusyError
 from app.observability import TokenUsageLogger
 
 logger = logging.getLogger(__name__)
@@ -58,10 +59,9 @@ def _serialize_result(result: dict[str, Any], thread_id: str) -> dict[str, Any]:
             if interrupt_payload
             else result.get("approval_request", "")
         ),
-        "flight_results": result.get("flight_results", ""),
-        "hotel_results": result.get("hotel_results", ""),
-        "weather_results": result.get("weather_results", ""),
-        "budget_results": result.get("budget_results", ""),
+        "results": result.get("results", {}),
+        "budget": result.get("budget", {}),
+        "budget_results": budget_text(result.get("budget")) if result.get("budget") else "",
         "itinerary": (
             interrupt_payload.get("draft_itinerary", "")
             if interrupt_payload
@@ -70,7 +70,8 @@ def _serialize_result(result: dict[str, Any], thread_id: str) -> dict[str, Any]:
         "selected_agents": result.get("selected_agents", []),
         "trip_constraints": result.get("trip_constraints", {}),
         "supervisor_reasoning": result.get("supervisor_reasoning", ""),
-        "guardrail_allowed": result.get("guardrail_allowed", True),
+        "guardrail_allowed": result.get("guardrail_allowed", False),
+        "guardrail_category": result.get("guardrail_category", ""),
         "guardrail_reason": result.get("guardrail_reason", ""),
         "approved": result.get("approved"),
         "human_feedback": result.get("human_feedback", ""),
@@ -103,25 +104,7 @@ async def run_travel_agent(graph, user_input: str) -> dict[str, Any]:
     logger.info("[%s] run_start", thread_id[-6:])
     try:
         result = await graph.ainvoke(
-            {
-                "messages": [HumanMessage(content=user_input)],
-                "user_query": user_input,
-                "guardrail_allowed": True,
-                "guardrail_reason": "",
-                "selected_agents": [],
-                "trip_constraints": empty_constraints(),
-                "supervisor_reasoning": "",
-                "flight_results": "",
-                "hotel_results": "",
-                "weather_results": "",
-                "budget_results": "",
-                "itinerary": "",
-                "approval_request": "",
-                "approved": False,
-                "human_feedback": "",
-                "final_response": "",
-                "llm_calls": 0,
-            },
+            {"messages": [HumanMessage(content=user_input)], "user_query": user_input},
             config=config,
         )
     finally:
@@ -148,6 +131,33 @@ async def resume_travel_agent(
     return _serialize_result(result, thread_id)
 
 
+BUSY_MESSAGE = "The AI service is busy right now. Please try again in a minute."
+FAILED_MESSAGE = "Something went wrong while planning your trip. Please try again."
+
+
+def _error_response(exc: Exception, action: str) -> JSONResponse:
+    """Log the full error server-side; give the client only a generic message + request ID.
+
+    Exception text can contain provider details (e.g. the Groq organization ID) or URLs,
+    so it never goes to the client. The request ID links the two.
+    """
+    request_id = uuid.uuid4().hex[:12]
+    busy = isinstance(exc, LLMBusyError)
+    if busy:
+        logger.warning("[req %s] %s failed: model busy (%s)", request_id, action, exc)
+    else:
+        logger.exception("[req %s] %s failed", request_id, action)
+    return JSONResponse(
+        status_code=503 if busy else 500,
+        content={
+            "success": False,
+            "error": BUSY_MESSAGE if busy else FAILED_MESSAGE,
+            "request_id": request_id,
+        },
+        headers={"X-Request-ID": request_id},
+    )
+
+
 @router.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse(request=request, name="index.html", context={})
@@ -165,9 +175,7 @@ async def travel_planner(request_data: TravelRequest, request: Request):
         result = await run_travel_agent(request.app.state.graph, user_input=user_message)
         return JSONResponse(content={"success": True, **result})
     except Exception as exc:
-        # TODO(Step 8): friendly client message + request id instead of str(exc).
-        logger.exception("Travel request failed")
-        return JSONResponse(status_code=500, content={"success": False, "error": str(exc)})
+        return _error_response(exc, "travel request")
 
 
 @router.post("/api/travel/approve")
@@ -189,8 +197,7 @@ async def approve_travel_plan(request_data: ApprovalRequest, request: Request):
         )
         return JSONResponse(content={"success": True, **result})
     except Exception as exc:
-        logger.exception("Approval request failed")
-        return JSONResponse(status_code=500, content={"success": False, "error": str(exc)})
+        return _error_response(exc, "approval")
 
 
 @router.get("/health")
@@ -201,7 +208,7 @@ async def health_check(request: Request):
         "message": "TripMate AI API is running",
         "storage": state.storage,
         "mcp_tools": {server: len(tools) for server, tools in state.mcp_tools.items()},
-        "features": ["supervisor_agent", "input_guardrail", "human_in_the_loop"],
+        "features": ["input_guardrail", "supervisor_agent", "human_in_the_loop"],
     }
 
 

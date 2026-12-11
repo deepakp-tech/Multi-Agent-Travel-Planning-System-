@@ -1,49 +1,105 @@
-"""Budget and itinerary nodes (original behaviour; budget is reworked in Step 6)."""
+"""Budget and itinerary nodes.
 
+Both read only the compact specialist results (summaries + sourced facts), never raw
+tool output. The budget is structured: the model classifies each figure as
+"from_tool" or "estimate", and the code (not the model) adds up the total and checks
+it against the user's budget.
+"""
+
+import logging
+
+from langchain_core.exceptions import OutputParserException
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from app.graph.nodes.common import (
+    budget_text,
+    constraints_text,
+    numbered_facts,
+    results_text,
+)
 from app.graph.state import TravelState
+from app.schemas import BudgetEstimate
+
+logger = logging.getLogger(__name__)
+
+BUDGET_SYSTEM = """\
+You are a careful travel budget analyst. Build a cost breakdown for the whole group and
+the whole trip: transport, accommodation, food, local transport, activities.
+- basis "from_tool" only when a specialist fact states that figure; put that fact's ID
+  (e.g. F3) in `fact_id`. Scale it (e.g. per night x nights) only with numbers from the
+  facts and the constraints.
+- Everything else is basis "estimate", with a realistic amount for the destination.
+- Use the user's budget currency if one is given. Do not add a total: it is computed.
+- notes: at most 40 words."""
+
+ITINERARY_SYSTEM = """\
+You are an expert travel planner. Write a practical day-by-day itinerary in Markdown.
+- Use the specialist facts and the budget lines as given. Never invent prices, flight
+  numbers, hotel names or forecasts; where something is missing say "not available
+  from tools".
+- Keep the budget labels ("from tool" / "estimate") when you mention a figure.
+- At most 450 words. This is a draft for the user to review."""
+
+
+def _verdict(total: float | None, constraints: dict, currency: str) -> str:
+    amount = constraints.get("budget_amount")
+    if amount is None or total is None:
+        return "unclear (no budget or no total)"
+    if constraints.get("budget_currency") not in (None, currency):
+        return "unclear (different currency)"
+    per_person = constraints.get("budget_scope") == "per_person"
+    limit = amount * (constraints.get("travelers") or 1) if per_person else amount
+    return f"{'yes' if total <= limit else 'no'} (limit {currency} {limit:,.0f})"
+
+
+def verify_budget_sources(estimate: BudgetEstimate, results: dict) -> list[dict]:
+    """Resolve each from_tool line's fact ID to that fact's source URL.
+
+    A line whose ID doesn't name a real fact is relabelled "estimate". Returns plain
+    dicts with `source` filled in for verified lines.
+    """
+    sources = {fact_id: fact["source"] for fact_id, _, fact in numbered_facts(results)}
+    lines = []
+    for line in estimate.lines:
+        source = sources.get((line.fact_id or "").strip().upper())
+        if line.basis == "from_tool" and source is None:
+            logger.info(
+                "Budget line %r cites unknown fact %r: estimate", line.item[:40], line.fact_id
+            )
+            line = line.model_copy(update={"basis": "estimate", "fact_id": None})
+        lines.append(line.model_dump(mode="json") | {"source": source if line.fact_id else None})
+    return lines
 
 
 def make_budget_node(llm: BaseChatModel):
+    estimator = llm.with_structured_output(
+        BudgetEstimate, method="json_schema", strict=True
+    ).with_retry(retry_if_exception_type=(OutputParserException,), stop_after_attempt=2)
+
     async def budget_agent(state: TravelState):
-        prompt = f"""
-Analyze whether this trip is realistic for the user's budget.
-
-User Query:
-{state["user_query"]}
-
-Trip Constraints:
-{state.get("trip_constraints", {})}
-
-Flight Results:
-{state.get("flight_results", "")}
-
-Hotel Results:
-{state.get("hotel_results", "")}
-
-Weather Results:
-{state.get("weather_results", "")}
-
-Return:
-1. Estimated cost categories
-2. Budget risk areas
-3. Money-saving suggestions
-4. Overall feasibility
-
-If exact live prices are unavailable, clearly label estimates as approximate.
-"""
-        response = await llm.ainvoke(
+        estimate: BudgetEstimate = await estimator.ainvoke(
             [
-                SystemMessage(content="You are a practical travel budget analyst."),
-                HumanMessage(content=prompt),
+                SystemMessage(content=BUDGET_SYSTEM),
+                HumanMessage(
+                    content=(
+                        f"Trip constraints: {constraints_text(state)}\n\n"
+                        f"Specialist results:\n{results_text(state)}"
+                    )
+                ),
             ]
         )
+        lines = verify_budget_sources(estimate, state.get("results") or {})
+        amounts = [line["amount"] for line in lines if line["amount"] is not None]
+        total = sum(amounts) if amounts else None
+        budget = estimate.model_dump(mode="json") | {
+            "lines": lines,
+            "total": total,
+            "verdict": _verdict(total, state.get("trip_constraints") or {}, estimate.currency),
+        }
         return {
-            "budget_results": response.content,
-            "messages": [AIMessage(content="Budget assessment generated.")],
-            "llm_calls": state.get("llm_calls", 0) + 1,
+            "budget": budget,
+            "messages": [AIMessage(content="Budget estimate created.")],
         }
 
     return budget_agent
@@ -51,45 +107,22 @@ If exact live prices are unavailable, clearly label estimates as approximate.
 
 def make_itinerary_node(llm: BaseChatModel):
     async def itinerary_agent(state: TravelState):
-        prompt = f"""
-Create a complete travel itinerary.
-
-User Query:
-{state["user_query"]}
-
-Trip Constraints:
-{state.get("trip_constraints", {})}
-
-Flight Results:
-{state.get("flight_results", "")}
-
-Hotel Results:
-{state.get("hotel_results", "")}
-
-Weather Results:
-{state.get("weather_results", "")}
-
-Budget Results:
-{state.get("budget_results", "")}
-
-Make the itinerary practical, budget-aware, and easy to follow.
-Create a clear draft that is ready for human review.
-"""
-        response = await llm.ainvoke(
-            [
-                SystemMessage(content="You are an expert travel planner."),
-                HumanMessage(content=prompt),
-            ]
+        prompt = (
+            f"Request: {state['user_query']}\n\n"
+            f"Trip constraints: {constraints_text(state)}\n\n"
+            f"Specialist results:\n{results_text(state)}\n\n"
+            f"Budget:\n{budget_text(state.get('budget'))}"
         )
-        approval_request = (
-            "Please review the generated draft itinerary. Approve it to create the "
-            "final polished plan, or provide feedback for revision."
+        response = await llm.ainvoke(
+            [SystemMessage(content=ITINERARY_SYSTEM), HumanMessage(content=prompt)]
         )
         return {
-            "itinerary": response.content,
-            "approval_request": approval_request,
+            "itinerary": str(response.content),
+            "approval_request": (
+                "Please review the draft itinerary. Approve it to create the final plan, "
+                "or give feedback for a revision."
+            ),
             "messages": [AIMessage(content="Draft itinerary created for human review.")],
-            "llm_calls": state.get("llm_calls", 0) + 1,
         }
 
     return itinerary_agent

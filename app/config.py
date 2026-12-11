@@ -25,8 +25,21 @@ class Settings(BaseSettings):
     )
 
     groq_api_key: SecretStr
-    agent_model: str = "openai/gpt-oss-120b"
+    # Each Groq model has its own free-tier rate limit, so roles are spread across two.
+    agent_model: str = "openai/gpt-oss-120b"  # supervisor, budget, itinerary, final
+    specialist_model: str = "openai/gpt-oss-20b"  # flight/hotel/weather agents (and review)
     guardrail_model: str = "openai/gpt-oss-20b"
+
+    # Rate-limit handling (see app/llm.py)
+    llm_concurrency: int = Field(default=2, ge=1)  # LLM calls in flight, across all runs
+    llm_max_retries: int = Field(default=5, ge=0)  # our retries on 429; Groq's own are off
+    llm_max_retry_wait_seconds: float = 20.0  # one longer retry-after fails fast instead
+    llm_max_total_wait_seconds: float = 45.0  # total 429 waiting per LLM call
+
+    # Specialist agents
+    specialist_timeout_seconds: float = 90.0
+    specialist_recursion_limit: int = 12
+    tool_result_max_chars: int = 2000  # per MCP tool result, after compaction
 
     database_url: SecretStr | None = None
 

@@ -4,6 +4,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
 
+from app.graph.nodes.common import budget_text, constraints_text, results_text
 from app.graph.state import TravelState
 
 
@@ -52,19 +53,13 @@ User Request:
 {state["user_query"]}
 
 Supervisor Constraints:
-{state.get("trip_constraints", {})}
+{constraints_text(state)}
 
-Flights:
-{state.get("flight_results", "")}
+Specialist Results (facts with sources):
+{results_text(state)}
 
-Hotels:
-{state.get("hotel_results", "")}
-
-Weather:
-{state.get("weather_results", "")}
-
-Budget Analysis:
-{state.get("budget_results", "")}
+Budget (each figure labelled "from tool" or "estimate"):
+{budget_text(state.get("budget"))}
 
 Draft Itinerary:
 {state.get("itinerary", "")}
@@ -80,7 +75,7 @@ Format the final answer beautifully using these sections:
 
 Important:
 - Be clear and practical.
-- Mention that live flight APIs may not provide ticket prices when pricing is unavailable.
+- Never invent prices or facts; keep the "from tool" / "estimate" labels on figures.
 - Include weather-based travel advice.
 - Keep the response useful for real travel planning.
 - Incorporate the human feedback when revision was requested.

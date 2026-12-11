@@ -58,8 +58,10 @@ Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather,
 - **AsyncPostgresSaver(conn)** accepts an `AsyncConnectionPool` (pool kwargs: autocommit=True, prepare_threshold=0,
   row_factory=dict_row). Call `await saver.setup()` once at startup.
 - **Command(goto=...)** returned from a node: declare `destinations=(...)` in add_node so the graph diagram is correct.
-- **aviationstack free plan**: `list_airports` / `list_airlines` return `function_access_restricted`. Check each tool
-  against the free plan before relying on it; fares are never available.
+- **aviationstack free plan** (probed Dec 2026, one call each): works: `get_flight_status`, `flights_with_airline`,
+  `flight_arrival_departure_schedule`. Restricted (`function_access_restricted`): historical, list_airports/airlines/
+  routes/taxes, all random_*. `future_flights_arrival_departure_schedule` errors inside the server. The plan has a tiny
+  quota (hit `rate_limit_reached` after ~15 calls), so the flight agent relies on web_search; fares never come from it.
 - **Key leaks via httpx**: httpx logs every request URL at INFO and puts the URL in exception text. Any API whose key
   goes in the query string (WeatherAPI.com) must set the `httpx`/`httpcore` loggers to WARNING and build error
   messages without the URL.
@@ -67,10 +69,38 @@ Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather,
   itself (max_retries=2), which shows up as ~60 s stalls before the error.
 - **Node wrappers**: LangGraph passes `config` only if the node's signature declares it; a wrapper that uses
   functools.wraps exposes the wrapped signature instead (see `logged_node`).
+- **Groq strict structured output**: `with_structured_output(..., method="json_schema", strict=True)` constrains
+  decoding to the schema, but only on `openai/gpt-oss-20b` / `-120b` (ignored elsewhere). Strict needs every property
+  in `required` and `additionalProperties: false`, so schema fields have no defaults (nullable instead);
+  tests/test_guardrail_supervisor.py checks this. Class docstrings and Field descriptions are sent to the model.
+- **Guardrail model eval (Dec 2026, 12 labelled prompts, real prompt)**: gpt-oss-20b 12/12 correct, ~0.6 s, ~500
+  tokens/call. gpt-oss-safeguard-20b: 413s and 20 s retry stalls on tiny prompts (lower free-tier limit).
+  qwen/qwen3.8-27b: 5/12 unparseable (no strict mode). allam-2-7b: no structured output support.
+- **Graph state holds JSON-compatible values only** (`model_dump(mode="json")`): the checkpoint serializer allows
+  arbitrary classes only in permissive mode (with a warning); LANGGRAPH_STRICT_MSGPACK=true restricts to safe types.
+- **Groq admits a request by reserving prompt + max_tokens** against TPM (measured: max_tokens 4000 reserved ~1,500
+  extra; the unused part is refunded). Oversized max_tokens cause 429s under parallel calls: keep per-role caps
+  (app/llm.py ROLES) near measured peak output.
+- **create_agent strategy, verified live**: bare schema -> ProviderStrategy -> Groq 400 "json mode cannot be combined
+  with tool/function calling"; `ToolStrategy(AgentResult)` works.
+- **gpt-oss tool calls sometimes fail with 400 `tool_use_failed`** (malformed call). Random: RateLimitGate retries once.
+- **Rate-limit gate** (app/llm.py): ChatGroq max_retries=0; GatedChatGroq wraps `_agenerate` (the path ainvoke,
+  with_structured_output and create_agent all use) with a global semaphore + retry-after retries bounded by waiting
+  time. Error *codes* (`provider_error_code`) are safe to log; error *messages* can contain the org ID.
+- **create_agent tags its LLM calls with `lc_agent_name`** metadata: the token log shows `specialist:hotel_agent`.
+- **MCP tool interceptors** (`load_mcp_tools(tool_interceptors=[...])`) receive `MCPToolCallRequest` and return a
+  `CallToolResult`; ResultSizeCap compacts JSON and caps text (logs `tool_result server.tool chars=a->b`).
+- **Token estimates**: the JSON schema (`response_format`) and tool definitions are sent outside the messages and
+  can be most of a small prompt; `_estimate_tokens` counts them (from `invocation_params`).
 
 ## TODO
 - **TODO: verify Docker build before deploy.** The image has never been built: check that `docker build` succeeds and
   that the aviationstack MCP server (installed with `uv tool install --python 3.13`) starts inside the container.
-- Step 4: cap the size of each MCP tool result (tool interceptor/wrapper) so one large response can't exceed Groq limits.
-- Step 4/5 acceptance: a full end-to-end request completes on the Groq free tier without a 413; report before/after
-  itinerary prompt token counts.
+
+### Rate limits: status after Steps 4-5
+Done: model split (specialists on gpt-oss-20b), per-role max_tokens, ChatGroq max_retries=0 + own retry-after retries,
+global semaphore (LLM_CONCURRENCY=2), tool-result cap, curated tools, compact AgentResults only in prompts.
+Measured: itinerary prompt 8,280 (Groq-counted, 413) -> ~1,200 tokens; full Goa run 11-16 s parallel (24 s sequential).
+Known limit: one full run uses ~9-11k tokens on gpt-oss-20b, above its 8k/min, so back-to-back requests wait on
+429 retry-afters (28-69 s) but complete. Further options: third model bucket for one specialist, caching search
+results, or Groq Dev tier.

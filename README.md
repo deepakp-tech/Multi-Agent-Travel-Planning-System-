@@ -19,7 +19,9 @@ cp .env.example .env   # then fill in your keys
 | Variable | Required | Used for |
 |---|---|---|
 | `GROQ_API_KEY` | yes | LLM (Groq) |
-| `AGENT_MODEL`, `GUARDRAIL_MODEL` | no | Groq model names (defaults: `openai/gpt-oss-120b`, `openai/gpt-oss-20b`) |
+| `AGENT_MODEL`, `SPECIALIST_MODEL`, `GUARDRAIL_MODEL` | no | Groq model names (defaults: `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `openai/gpt-oss-20b`) |
+| `LLM_CONCURRENCY` | no | LLM calls in flight across all requests (default 2) |
+| `TOOL_RESULT_MAX_CHARS` | no | Cap per MCP tool result (default 2000) |
 | `DATABASE_URL` | no | PostgreSQL checkpoints; in-memory if unset |
 | `TAVILY_API_KEY` | no | hotel / web search |
 | `AVIATION_STACK_API_KEY` | no | flight data |
@@ -52,12 +54,14 @@ docker run --rm -p 8000:8000 --env-file .env travel-planner
 app/
   main.py              FastAPI app
   config.py            settings (pydantic-settings)
-  llm.py               chat model factory
+  llm.py               chat models per role + rate-limit gate (semaphore, retry-after retries)
+  schemas.py           Pydantic contracts for LLM output (guardrail, plan, AgentResult, budget)
   checkpointer.py      LangGraph checkpointer (Postgres pool, or in-memory fallback)
   observability.py     logging + per-node LLM token logging
   api/routes.py        HTTP endpoints
-  graph/               state, builder, nodes/
+  graph/               state, builder, nodes/ (guardrail -> supervisor -Send-> specialists -> ...)
   mcp/client.py        one persistent MCP session per server, opened at startup
+  mcp/interceptors.py  caps the size of every MCP tool result
   mcp/servers/         custom weather MCP server (WeatherAPI.com)
 templates/, static/    web UI
 tests/

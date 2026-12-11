@@ -23,6 +23,7 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 from langchain_mcp_adapters.tools import load_mcp_tools
 
 from app.config import Settings
+from app.mcp.interceptors import ResultSizeCap
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,7 @@ async def open_mcp_tools(stack: AsyncExitStack, settings: Settings) -> McpTools:
         logger.warning("MCP server '%s' disabled: %s", name, reason)
 
     client = MultiServerMCPClient(connections)
+    size_cap = ResultSizeCap(settings.tool_result_max_chars)
     for name in connections:
         try:
             # asyncio.timeout (not wait_for) keeps the session in this task: the MCP
@@ -109,7 +111,9 @@ async def open_mcp_tools(stack: AsyncExitStack, settings: Settings) -> McpTools:
             # exited by the same task (the lifespan task).
             async with asyncio.timeout(STARTUP_TIMEOUT_SECONDS):
                 session = await stack.enter_async_context(client.session(name))
-                tools[name] = await load_mcp_tools(session, server_name=name)
+                tools[name] = await load_mcp_tools(
+                    session, server_name=name, tool_interceptors=[size_cap]
+                )
             logger.info(
                 "MCP server '%s' started: %d tools (%s)",
                 name,
