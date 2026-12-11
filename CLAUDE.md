@@ -25,15 +25,18 @@ Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather,
 - All LLM outputs that are parsed must use Pydantic models via with_structured_output or create_agent(response_format=...).
 - Agents must never invent prices or facts: only facts from tool results, with sources; otherwise say "not available from tools".
 - Never log or print API keys or URLs that contain keys.
-- Keep the app runnable after every step. One step = one git commit with a clear message. Never push unless asked.
-- Check `git status` before every commit: `.env` must never be committed.
+- Keep the app runnable after every step.
+- **Git: never run `git commit` or `git push`.** At the end of each step leave changes uncommitted, show `git status`
+  plus a short diff summary, and suggest a commit message; the user commits and pushes. `.env` must never be staged.
+- Docker: keep the Dockerfile consistent with code changes, but do not build or verify it for now.
+- Keep the per-node LLM token logging (app/observability.py) in place: it feeds before/after prompt sizes in the README.
 - Do not add new external services or paid APIs without asking.
 - Tests must run without API keys (use fake/mocked LLMs).
 - Use ruff for lint/format.
 
 ## Commands
 - Setup: `uv venv --python 3.11 .venv && uv pip install --python .venv/bin/python -r requirements-dev.txt`
-- Run app: `.venv/bin/uvicorn app.main:app --reload`  (before Step 1: `.venv/bin/uvicorn app:app`)
+- Run app: `.venv/bin/uvicorn app.main:app --reload`
 - Tests: `.venv/bin/pytest -q`
 - Lint: `.venv/bin/ruff check . && .venv/bin/ruff format --check .`
 
@@ -60,3 +63,14 @@ Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather,
 - **Key leaks via httpx**: httpx logs every request URL at INFO and puts the URL in exception text. Any API whose key
   goes in the query string (WeatherAPI.com) must set the `httpx`/`httpcore` loggers to WARNING and build error
   messages without the URL.
+- **Groq 429 under concurrency**: concurrent runs share the per-model 8k TPM bucket. The groq client retries 429s
+  itself (max_retries=2), which shows up as ~60 s stalls before the error.
+- **Node wrappers**: LangGraph passes `config` only if the node's signature declares it; a wrapper that uses
+  functools.wraps exposes the wrapped signature instead (see `logged_node`).
+
+## TODO
+- **TODO: verify Docker build before deploy.** The image has never been built: check that `docker build` succeeds and
+  that the aviationstack MCP server (installed with `uv tool install --python 3.13`) starts inside the container.
+- Step 4: cap the size of each MCP tool result (tool interceptor/wrapper) so one large response can't exceed Groq limits.
+- Step 4/5 acceptance: a full end-to-end request completes on the Groq free tier without a 413; report before/after
+  itinerary prompt token counts.

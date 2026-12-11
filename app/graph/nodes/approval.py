@@ -1,13 +1,13 @@
 """Human-in-the-loop approval and final response nodes (original behaviour; Step 7 loops back)."""
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import interrupt
 
 from app.graph.state import TravelState
-from app.llm import get_llm
 
 
-def human_approval_agent(state: TravelState):
+async def human_approval_agent(state: TravelState):
     # Do not wrap interrupt() in try/except: LangGraph uses it to pause execution.
     review = interrupt(
         {
@@ -29,19 +29,20 @@ def human_approval_agent(state: TravelState):
     }
 
 
-def final_agent(state: TravelState):
-    if state.get("approved", False):
-        review_instruction = (
-            "The user approved the draft. Preserve its decisions while polishing it."
-        )
-    else:
-        feedback = state.get("human_feedback", "") or "Improve the draft before finalizing it."
-        review_instruction = f"""
+def make_final_node(llm: BaseChatModel):
+    async def final_agent(state: TravelState):
+        if state.get("approved", False):
+            review_instruction = (
+                "The user approved the draft. Preserve its decisions while polishing it."
+            )
+        else:
+            feedback = state.get("human_feedback", "") or "Improve the draft before finalizing it."
+            review_instruction = f"""
 The user requested a revision. Apply this feedback carefully:
 {feedback}
 """
 
-    final_prompt = f"""
+        final_prompt = f"""
 Generate the final travel response for the user.
 
 Human Review:
@@ -84,14 +85,16 @@ Important:
 - Keep the response useful for real travel planning.
 - Incorporate the human feedback when revision was requested.
 """
-    response = get_llm().invoke(
-        [
-            SystemMessage(content="You are a professional AI travel booking assistant."),
-            HumanMessage(content=final_prompt),
-        ]
-    )
-    return {
-        "final_response": response.content,
-        "messages": [response],
-        "llm_calls": state.get("llm_calls", 0) + 1,
-    }
+        response = await llm.ainvoke(
+            [
+                SystemMessage(content="You are a professional AI travel booking assistant."),
+                HumanMessage(content=final_prompt),
+            ]
+        )
+        return {
+            "final_response": response.content,
+            "messages": [response],
+            "llm_calls": state.get("llm_calls", 0) + 1,
+        }
+
+    return final_agent

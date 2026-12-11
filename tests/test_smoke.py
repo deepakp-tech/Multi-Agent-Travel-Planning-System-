@@ -1,7 +1,8 @@
-"""Step 1 smoke tests: the package imports and the graph compiles without API keys."""
+"""Smoke tests: settings, graph compilation and startup helpers, all without API keys."""
 
 import pytest
-from langgraph.checkpoint.memory import MemorySaver
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import ValidationError
 
 from app.config import Settings
@@ -60,7 +61,7 @@ def test_postgres_url_adds_sslmode(clean_env, url, expected):
 
 
 def test_graph_compiles_without_keys(clean_env):
-    graph = build_graph(MemorySaver())
+    graph = build_graph(GenericFakeChatModel(messages=iter([])), {}, InMemorySaver())
     assert set(graph.get_graph().nodes) >= {
         "supervisor",
         "guardrail_blocked",

@@ -140,9 +140,9 @@ async function sendMessage() {
       headers: {
         "Content-Type": "application/json"
       },
+      // Each new plan starts a fresh server-side thread; thread_id is only sent to /approve.
       body: JSON.stringify({
-        message: message,
-        thread_id: currentThreadId
+        message: message
       })
     });
 

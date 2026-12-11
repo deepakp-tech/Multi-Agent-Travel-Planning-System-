@@ -1,6 +1,7 @@
 """HTTP routes: the planner page, plan creation, and human approval."""
 
-import traceback
+import logging
+import time
 import uuid
 from typing import Any
 
@@ -13,14 +14,16 @@ from pydantic import BaseModel, Field
 
 from app.config import PROJECT_ROOT
 from app.graph.nodes.common import empty_constraints
+from app.observability import TokenUsageLogger
 
+logger = logging.getLogger(__name__)
 router = APIRouter()
 templates = Jinja2Templates(directory=str(PROJECT_ROOT / "templates"))
 
 
 class TravelRequest(BaseModel):
+    # Every new plan gets a fresh thread; a thread_id sent by older clients is ignored.
     message: str
-    thread_id: str | None = None
 
 
 class ApprovalRequest(BaseModel):
@@ -75,47 +78,73 @@ def _serialize_result(result: dict[str, Any], thread_id: str) -> dict[str, Any]:
     }
 
 
-def run_travel_agent(graph, user_input: str, thread_id: str | None = None) -> dict[str, Any]:
-    """Start a new travel-planning run and pause at human approval."""
-    if not thread_id:
-        thread_id = f"user_{uuid.uuid4().hex}"
-    config = {"configurable": {"thread_id": thread_id}}
-    result = graph.invoke(
-        {
-            "messages": [HumanMessage(content=user_input)],
-            "user_query": user_input,
-            "guardrail_allowed": True,
-            "guardrail_reason": "",
-            "selected_agents": [],
-            "trip_constraints": empty_constraints(),
-            "supervisor_reasoning": "",
-            "flight_results": "",
-            "hotel_results": "",
-            "weather_results": "",
-            "budget_results": "",
-            "itinerary": "",
-            "approval_request": "",
-            "approved": False,
-            "human_feedback": "",
-            "final_response": "",
-            "llm_calls": 0,
-        },
-        config=config,
+def _run_config(thread_id: str) -> tuple[dict[str, Any], TokenUsageLogger]:
+    usage = TokenUsageLogger(run_label=thread_id[-6:])
+    return {"configurable": {"thread_id": thread_id}, "callbacks": [usage]}, usage
+
+
+def _log_run_end(kind: str, thread_id: str, started: float, usage: TokenUsageLogger) -> None:
+    logger.info(
+        "[%s] %s_end %.1fs llm_calls=%d in_tokens=%d out_tokens=%d",
+        thread_id[-6:],
+        kind,
+        time.perf_counter() - started,
+        usage.totals["calls"],
+        usage.totals["input_tokens"],
+        usage.totals["output_tokens"],
     )
+
+
+async def run_travel_agent(graph, user_input: str) -> dict[str, Any]:
+    """Start a new travel-planning run (always on a new thread) and pause at human approval."""
+    thread_id = f"user_{uuid.uuid4().hex}"
+    config, usage = _run_config(thread_id)
+    started = time.perf_counter()
+    logger.info("[%s] run_start", thread_id[-6:])
+    try:
+        result = await graph.ainvoke(
+            {
+                "messages": [HumanMessage(content=user_input)],
+                "user_query": user_input,
+                "guardrail_allowed": True,
+                "guardrail_reason": "",
+                "selected_agents": [],
+                "trip_constraints": empty_constraints(),
+                "supervisor_reasoning": "",
+                "flight_results": "",
+                "hotel_results": "",
+                "weather_results": "",
+                "budget_results": "",
+                "itinerary": "",
+                "approval_request": "",
+                "approved": False,
+                "human_feedback": "",
+                "final_response": "",
+                "llm_calls": 0,
+            },
+            config=config,
+        )
+    finally:
+        _log_run_end("run", thread_id, started, usage)
     return _serialize_result(result, thread_id)
 
 
-def resume_travel_agent(
+async def resume_travel_agent(
     graph, thread_id: str, approved: bool, feedback: str = ""
 ) -> dict[str, Any]:
     """Resume the paused LangGraph thread after human review."""
     if not thread_id:
         raise ValueError("thread_id is required to resume a travel plan.")
-    config = {"configurable": {"thread_id": thread_id}}
-    result = graph.invoke(
-        Command(resume={"approved": approved, "feedback": feedback.strip()}),
-        config=config,
-    )
+    config, usage = _run_config(thread_id)
+    started = time.perf_counter()
+    logger.info("[%s] resume_start approved=%s", thread_id[-6:], approved)
+    try:
+        result = await graph.ainvoke(
+            Command(resume={"approved": approved, "feedback": feedback.strip()}),
+            config=config,
+        )
+    finally:
+        _log_run_end("resume", thread_id, started, usage)
     return _serialize_result(result, thread_id)
 
 
@@ -133,15 +162,11 @@ async def travel_planner(request_data: TravelRequest, request: Request):
                 status_code=400,
                 content={"success": False, "error": "Message cannot be empty."},
             )
-        result = run_travel_agent(
-            request.app.state.graph,
-            user_input=user_message,
-            thread_id=request_data.thread_id,
-        )
+        result = await run_travel_agent(request.app.state.graph, user_input=user_message)
         return JSONResponse(content={"success": True, **result})
     except Exception as exc:
-        print("ERROR:", exc)
-        traceback.print_exc()
+        # TODO(Step 8): friendly client message + request id instead of str(exc).
+        logger.exception("Travel request failed")
         return JSONResponse(status_code=500, content={"success": False, "error": str(exc)})
 
 
@@ -156,7 +181,7 @@ async def approve_travel_plan(request_data: ApprovalRequest, request: Request):
                     "error": "Please provide revision feedback when rejecting the draft.",
                 },
             )
-        result = resume_travel_agent(
+        result = await resume_travel_agent(
             request.app.state.graph,
             thread_id=request_data.thread_id,
             approved=request_data.approved,
@@ -164,16 +189,18 @@ async def approve_travel_plan(request_data: ApprovalRequest, request: Request):
         )
         return JSONResponse(content={"success": True, **result})
     except Exception as exc:
-        print("APPROVAL ERROR:", exc)
-        traceback.print_exc()
+        logger.exception("Approval request failed")
         return JSONResponse(status_code=500, content={"success": False, "error": str(exc)})
 
 
 @router.get("/health")
-async def health_check():
+async def health_check(request: Request):
+    state = request.app.state
     return {
         "status": "ok",
         "message": "TripMate AI API is running",
+        "storage": state.storage,
+        "mcp_tools": {server: len(tools) for server, tools in state.mcp_tools.items()},
         "features": ["supervisor_agent", "input_guardrail", "human_in_the_loop"],
     }
 

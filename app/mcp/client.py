@@ -1,133 +1,133 @@
-"""MCP client configuration and tool helpers.
+"""MCP client: one persistent session per server, opened once at app startup.
 
-NOTE (Step 1, unchanged behaviour): tools are loaded without a persistent session,
-so every tool call opens a new MCP session (and relaunches stdio servers).
-Step 2 replaces this with one persistent session per server.
+Why: in langchain-mcp-adapters 0.3.0, tools loaded with `client.get_tools()` (no
+session) open a NEW session for every tool call, which relaunches stdio servers
+(a `uvx` / Python subprocess) each time. Instead we enter `client.session(name)`
+once in the FastAPI lifespan's AsyncExitStack and bind the tools to that session
+with `load_mcp_tools`. The sessions close when the app shuts down.
+
+A server that is misconfigured or fails to start is logged and skipped: its
+agent gets an empty tool list instead of taking the whole app down.
 """
 
+import asyncio
+import logging
 import os
 import shutil
 import sys
-from functools import lru_cache
+from contextlib import AsyncExitStack
 from pathlib import Path
-from typing import Any
 
+from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
+from langchain_mcp_adapters.tools import load_mcp_tools
 
-from app.config import get_settings
+from app.config import Settings
 
+logger = logging.getLogger(__name__)
+
+SERVER_NAMES = ("tavily", "aviationstack", "weather")
 WEATHER_SERVER_PATH = Path(__file__).resolve().parent / "servers" / "weather_server.py"
+STARTUP_TIMEOUT_SECONDS = 60  # first `uvx` run may download the package
+
+McpTools = dict[str, list[BaseTool]]
 
 
-def _aviationstack_command() -> tuple[str, list[str]]:
+def _aviationstack_command() -> tuple[str, list[str]] | None:
     """Use the installed binary if present (Docker image), otherwise run it via uvx."""
     installed = shutil.which("aviationstack-mcp")
     if installed:
         return installed, []
-    return shutil.which("uvx") or "uvx", ["aviationstack-mcp"]
+    uvx = shutil.which("uvx")
+    if uvx:
+        return uvx, ["aviationstack-mcp"]
+    return None
 
 
-def _subprocess_env(**updates: str | None) -> dict[str, str]:
+def _subprocess_env(**updates: str) -> dict[str, str]:
     """Copy the current environment and add the API keys a stdio server needs."""
-    env = os.environ.copy()
-    for key, value in updates.items():
-        if value:
-            env[key] = value
-    return env
+    return {**os.environ, **updates}
 
 
-def _secret(value) -> str | None:
-    return value.get_secret_value() if value is not None else None
+def build_connections(settings: Settings) -> tuple[dict[str, dict], dict[str, str]]:
+    """Return (connections for configured servers, {server: reason} for skipped ones)."""
+    connections: dict[str, dict] = {}
+    skipped: dict[str, str] = {}
 
-
-@lru_cache
-def get_mcp_client() -> MultiServerMCPClient:
-    settings = get_settings()
-    tavily_key = _secret(settings.tavily_api_key) or ""
-    aviation_command, aviation_args = _aviationstack_command()
-    return MultiServerMCPClient(
-        {
-            "tavily": {
-                "transport": "streamable_http",
-                # TODO(Step 8): move the key out of the URL.
-                "url": f"https://mcp.tavily.com/mcp/?tavilyApiKey={tavily_key}",
-            },
-            "aviationstack": {
-                "transport": "stdio",
-                "command": aviation_command,
-                "args": aviation_args,
-                "env": _subprocess_env(
-                    AVIATION_STACK_API_KEY=_secret(settings.aviation_stack_api_key),
-                ),
-            },
-            "weather": {
-                "transport": "stdio",
-                "command": sys.executable,
-                "args": [str(WEATHER_SERVER_PATH)],
-                "env": _subprocess_env(WEATHER_API_KEY=_secret(settings.weather_api_key)),
-            },
+    if settings.tavily_api_key is None:
+        skipped["tavily"] = "TAVILY_API_KEY is not set"
+    else:
+        key = settings.tavily_api_key.get_secret_value()
+        connections["tavily"] = {
+            "transport": "streamable_http",
+            # TODO(Step 8): move the key out of the URL.
+            "url": f"https://mcp.tavily.com/mcp/?tavilyApiKey={key}",
         }
-    )
+
+    aviation_command = _aviationstack_command()
+    if settings.aviation_stack_api_key is None:
+        skipped["aviationstack"] = "AVIATION_STACK_API_KEY is not set"
+    elif aviation_command is None:
+        skipped["aviationstack"] = "uvx not found (install uv: https://docs.astral.sh/uv/)"
+    else:
+        command, args = aviation_command
+        connections["aviationstack"] = {
+            "transport": "stdio",
+            "command": command,
+            "args": args,
+            "env": _subprocess_env(
+                AVIATION_STACK_API_KEY=settings.aviation_stack_api_key.get_secret_value()
+            ),
+        }
+
+    if settings.weather_api_key is None:
+        skipped["weather"] = "WEATHER_API_KEY is not set"
+    else:
+        connections["weather"] = {
+            "transport": "stdio",
+            "command": sys.executable,
+            "args": [str(WEATHER_SERVER_PATH)],
+            "env": _subprocess_env(WEATHER_API_KEY=settings.weather_api_key.get_secret_value()),
+        }
+
+    return connections, skipped
 
 
-def _check_server_prerequisites(server_name: str) -> None:
-    settings = get_settings()
-    if server_name == "tavily" and settings.tavily_api_key is None:
-        raise RuntimeError("TAVILY_API_KEY is missing. Add it to the project .env file.")
-    if server_name == "aviationstack":
-        if settings.aviation_stack_api_key is None:
-            raise RuntimeError(
-                "AVIATION_STACK_API_KEY is missing. Add it to the project .env file."
+async def open_mcp_tools(stack: AsyncExitStack, settings: Settings) -> McpTools:
+    """Start one session per MCP server (kept open by `stack`) and load its tools."""
+    connections, skipped = build_connections(settings)
+    tools: McpTools = {name: [] for name in SERVER_NAMES}
+
+    for name, reason in skipped.items():
+        logger.warning("MCP server '%s' disabled: %s", name, reason)
+
+    client = MultiServerMCPClient(connections)
+    for name in connections:
+        try:
+            # asyncio.timeout (not wait_for) keeps the session in this task: the MCP
+            # stdio transport uses anyio cancel scopes, which must be entered and
+            # exited by the same task (the lifespan task).
+            async with asyncio.timeout(STARTUP_TIMEOUT_SECONDS):
+                session = await stack.enter_async_context(client.session(name))
+                tools[name] = await load_mcp_tools(session, server_name=name)
+            logger.info(
+                "MCP server '%s' started: %d tools (%s)",
+                name,
+                len(tools[name]),
+                ", ".join(tool.name for tool in tools[name]),
             )
-        if shutil.which("aviationstack-mcp") is None and shutil.which("uvx") is None:
-            raise RuntimeError("uvx was not found. Install uv (https://docs.astral.sh/uv/).")
-    if server_name == "weather":
-        if settings.weather_api_key is None:
-            raise RuntimeError("WEATHER_API_KEY is missing. Add it to the project .env file.")
-        if not WEATHER_SERVER_PATH.is_file():
-            raise FileNotFoundError(f"Weather MCP server not found: {WEATHER_SERVER_PATH}")
+        except Exception as exc:
+            logger.warning(
+                "MCP server '%s' failed to start (%s); continuing without its tools",
+                name,
+                type(exc).__name__,
+            )
+    return tools
 
 
-async def _get_server_tool(server_name: str, tool_name: str):
-    """Load one tool from one MCP server, so a broken server doesn't affect the others."""
-    _check_server_prerequisites(server_name)
-    tools = await get_mcp_client().get_tools(server_name=server_name)
-    tool = next((item for item in tools if item.name == tool_name), None)
+def find_tool(tools: list[BaseTool], name: str) -> BaseTool:
+    tool = next((item for item in tools if item.name == name), None)
     if tool is None:
         available = ", ".join(sorted(item.name for item in tools)) or "none"
-        raise RuntimeError(
-            f"MCP tool '{tool_name}' was not found on server '{server_name}'. "
-            f"Available tools: {available}"
-        )
+        raise RuntimeError(f"MCP tool '{name}' is not available. Available tools: {available}")
     return tool
-
-
-async def get_all_tools() -> None:
-    """Connection test: list the tools of each MCP server independently."""
-    for server_name in ("tavily", "aviationstack", "weather"):
-        try:
-            tools = await get_mcp_client().get_tools(server_name=server_name)
-            names = ", ".join(tool.name for tool in tools) or "no tools"
-            print(f"{server_name}: OK -> {names}")
-        except Exception as exc:
-            print(f"{server_name}: FAILED -> {type(exc).__name__}: {exc}")
-
-
-async def tavily_mcp_search(query: str):
-    tool = await _get_server_tool("tavily", "tavily_search")
-    return await tool.ainvoke({"query": query})
-
-
-async def aviation_mcp_call(tool_name: str, tool_args: dict[str, Any] | None = None):
-    tool = await _get_server_tool("aviationstack", tool_name)
-    return await tool.ainvoke(tool_args or {})
-
-
-async def weather_mcp_search(city: str):
-    tool = await _get_server_tool("weather", "get_current_weather")
-    return await tool.ainvoke({"city": city})
-
-
-async def forecast_mcp_search(city: str):
-    tool = await _get_server_tool("weather", "get_forecast")
-    return await tool.ainvoke({"city": city})

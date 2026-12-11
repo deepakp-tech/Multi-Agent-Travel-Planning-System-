@@ -1,25 +1,49 @@
 """FastAPI application entry point.
 
 Run with:  uvicorn app.main:app --reload
+
+Startup (lifespan) opens long-lived resources once, on an AsyncExitStack that
+closes them in reverse order at shutdown:
+  1. settings (fails fast if GROQ_API_KEY is missing)
+  2. checkpointer: Postgres connection pool, or in-memory fallback (logged loudly)
+  3. one persistent MCP session per server; tools are bound to those sessions
+  4. the LangGraph graph, compiled once and shared by all requests (app.state.graph)
 """
 
-import nest_asyncio
+import logging
+from contextlib import AsyncExitStack, asynccontextmanager
+
 import uvicorn
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import router
-from app.checkpointer import build_checkpointer
+from app.checkpointer import open_checkpointer
 from app.config import PROJECT_ROOT, configure_ssl, get_settings
 from app.graph.builder import build_graph
+from app.llm import get_llm
+from app.mcp.client import open_mcp_tools
+from app.observability import configure_logging
 
-# Kept from the original project so the synchronous nodes can call async MCP
-# helpers with asyncio.run() inside FastAPI's loop. Removed in Step 2.
-nest_asyncio.apply()
+configure_logging()
 configure_ssl()
+logger = logging.getLogger("app.main")
 
-# Fails fast with a validation error if GROQ_API_KEY is missing.
-settings = get_settings()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    async with AsyncExitStack() as stack:
+        checkpointer, storage = await open_checkpointer(stack, settings)
+        mcp_tools = await open_mcp_tools(stack, settings)
+
+        app.state.storage = storage
+        app.state.mcp_tools = mcp_tools
+        app.state.graph = build_graph(get_llm(), mcp_tools, checkpointer)
+        logger.info("Startup complete: model=%s storage=%s", settings.agent_model, storage)
+        yield
+        logger.info("Shutting down: closing MCP sessions and database pool")
+
 
 app = FastAPI(
     title="TripMate AI",
@@ -28,12 +52,10 @@ app = FastAPI(
         "Human-in-the-Loop, and FastAPI Frontend"
     ),
     version="2.0.0",
+    lifespan=lifespan,
 )
 app.mount("/static", StaticFiles(directory=str(PROJECT_ROOT / "static")), name="static")
 app.include_router(router)
-
-# Compiled once at import (moved into a lifespan handler in Step 2).
-app.state.graph = build_graph(build_checkpointer(settings))
 
 
 if __name__ == "__main__":

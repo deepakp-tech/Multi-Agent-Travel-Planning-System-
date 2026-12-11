@@ -29,6 +29,7 @@ cp .env.example .env   # then fill in your keys
 
 ```bash
 .venv/bin/uvicorn app.main:app --reload       # http://127.0.0.1:8000
+curl localhost:8000/health                    # storage: postgres|memory, MCP tool counts
 ```
 
 With Docker:
@@ -52,10 +53,11 @@ app/
   main.py              FastAPI app
   config.py            settings (pydantic-settings)
   llm.py               chat model factory
-  checkpointer.py      LangGraph checkpointer (Postgres or in-memory)
+  checkpointer.py      LangGraph checkpointer (Postgres pool, or in-memory fallback)
+  observability.py     logging + per-node LLM token logging
   api/routes.py        HTTP endpoints
   graph/               state, builder, nodes/
-  mcp/client.py        MCP client + tool helpers
+  mcp/client.py        one persistent MCP session per server, opened at startup
   mcp/servers/         custom weather MCP server (WeatherAPI.com)
 templates/, static/    web UI
 tests/
