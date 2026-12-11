@@ -60,7 +60,8 @@ if not GROQ_API_KEY:
 # LLM - original model kept
 # =========================
 llm = ChatGroq(
-    model="llama-3.3-70b-versatile",
+    # llama-3.3-70b-versatile was retired by Groq; model is now configurable.
+    model=os.getenv("AGENT_MODEL", "openai/gpt-oss-120b"),
     api_key=GROQ_API_KEY,
 )
 
