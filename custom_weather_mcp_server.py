@@ -1,150 +1,130 @@
+"""Weather MCP server backed by WeatherAPI.com (https://www.weatherapi.com/docs/).
+
+Runs as a stdio subprocess launched by the MCP client. The API key is read from
+WEATHER_API_KEY. WeatherAPI only accepts the key as a query parameter, so error
+messages are built from the status code and API error text, never from the
+request URL (httpx's default exception text includes the URL, and with it the key).
+"""
+
+import logging
 import os
 from pathlib import Path
 from typing import Any
 
-import requests
+import httpx
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
-
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
 
+BASE_URL = "https://api.weatherapi.com/v1"
+SOURCE = "weatherapi.com"
+REQUEST_TIMEOUT_SECONDS = 20
+MAX_FORECAST_DAYS = 14  # WeatherAPI maximum; the free plan may return fewer.
+
 mcp = FastMCP("Weather MCP Server")
 
-OPENWEATHER_API_KEY = os.getenv(
-    "OPENWEATHER_API_KEY"
-)
-
-REQUEST_TIMEOUT_SECONDS = 20
+# httpx logs every request URL at INFO, which would print the API key.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 def _get_api_key() -> str:
-    if not OPENWEATHER_API_KEY:
-        raise RuntimeError(
-            "OPENWEATHER_API_KEY is missing "
-            "from the project .env file."
-        )
-
-    return OPENWEATHER_API_KEY
+    key = os.getenv("WEATHER_API_KEY")
+    if not key:
+        raise RuntimeError("WEATHER_API_KEY is not set.")
+    return key
 
 
-def _request_json(
-    url: str,
-    params: dict[str, Any],
-) -> dict[str, Any]:
-    try:
-        response = requests.get(
-            url,
-            params=params,
-            timeout=REQUEST_TIMEOUT_SECONDS,
-        )
-
-        response.raise_for_status()
-
-        return response.json()
-
-    except requests.RequestException as exc:
-        details = ""
-
-        failed_response = getattr(
-            exc,
-            "response",
-            None,
-        )
-
-        if failed_response is not None:
-            details = (
-                f" Response: "
-                f"{failed_response.text[:500]}"
+async def _get(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
+    async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT_SECONDS) as client:
+        try:
+            response = await client.get(
+                f"{BASE_URL}/{endpoint}",
+                params={"key": _get_api_key(), **params},
             )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"WeatherAPI request failed: {type(exc).__name__}") from None
 
-        raise RuntimeError(
-            f"OpenWeather request failed: "
-            f"{exc}.{details}"
-        ) from exc
+    if response.status_code != 200:
+        try:
+            message = response.json()["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            message = "unexpected response"
+        raise RuntimeError(f"WeatherAPI error {response.status_code}: {message}")
+
+    return response.json()
 
 
-@mcp.tool()
-def get_current_weather(
-    city: str,
-) -> dict[str, Any]:
-    """Return the current weather for a city."""
-
-    city = city.strip()
-
-    if not city:
-        raise ValueError(
-            "city cannot be empty"
-        )
-
-    data = _request_json(
-        "https://api.openweathermap.org/data/2.5/weather",
-        {
-            "q": city,
-            "appid": _get_api_key(),
-            "units": "metric",
-        },
-    )
-
+def _location(data: dict[str, Any]) -> dict[str, Any]:
+    loc = data["location"]
     return {
-        "city": data["name"],
-        "temperature_c": data["main"]["temp"],
-        "feels_like_c": data["main"]["feels_like"],
-        "humidity": data["main"]["humidity"],
-        "condition": data["weather"][0]["description"],
-        "wind_speed": data["wind"]["speed"],
+        "name": loc["name"],
+        "region": loc["region"],
+        "country": loc["country"],
+        "local_time": loc["localtime"],
     }
 
 
 @mcp.tool()
-def get_forecast(
-    city: str,
-) -> dict[str, Any]:
-    """
-    Return the first five three-hour
-    forecast entries for a city.
-    """
+async def get_current_weather(city: str) -> dict[str, Any]:
+    """Current weather for a city (e.g. "Panaji" or "Panaji, Goa, India").
 
+    Returns temperature (C), feels-like, humidity, condition, wind (kph) and the
+    resolved location, so the caller can check the right place was found.
+    """
     city = city.strip()
-
     if not city:
-        raise ValueError(
-            "city cannot be empty"
-        )
+        raise ValueError("city cannot be empty")
 
-    data = _request_json(
-        "https://api.openweathermap.org/data/2.5/forecast",
-        {
-            "q": city,
-            "appid": _get_api_key(),
-            "units": "metric",
-        },
-    )
+    data = await _get("current.json", {"q": city})
+    current = data["current"]
+    return {
+        "location": _location(data),
+        "temperature_c": current["temp_c"],
+        "feels_like_c": current["feelslike_c"],
+        "humidity": current["humidity"],
+        "condition": current["condition"]["text"],
+        "wind_kph": current["wind_kph"],
+        "source": SOURCE,
+    }
 
+
+@mcp.tool()
+async def get_forecast(city: str, days: int = 3) -> dict[str, Any]:
+    """Daily forecast for a city, starting today, for 1-14 days.
+
+    Only covers dates from today up to `days` ahead (the free plan may return
+    fewer days than requested). Each day has min/max/avg temperature (C),
+    condition, chance of rain (%) and total precipitation (mm).
+    """
+    city = city.strip()
+    if not city:
+        raise ValueError("city cannot be empty")
+    days = max(1, min(int(days), MAX_FORECAST_DAYS))
+
+    data = await _get("forecast.json", {"q": city, "days": days})
     forecast = [
         {
-            "datetime": item["dt_txt"],
-            "temperature_c": item["main"]["temp"],
-            "condition": item["weather"][0]["description"],
+            "date": item["date"],
+            "min_temp_c": item["day"]["mintemp_c"],
+            "max_temp_c": item["day"]["maxtemp_c"],
+            "avg_temp_c": item["day"]["avgtemp_c"],
+            "condition": item["day"]["condition"]["text"],
+            "chance_of_rain_pct": item["day"]["daily_chance_of_rain"],
+            "total_precip_mm": item["day"]["totalprecip_mm"],
         }
-        for item in data.get("list", [])[:5]
+        for item in data.get("forecast", {}).get("forecastday", [])
     ]
-
     return {
-        "city": data.get(
-            "city",
-            {},
-        ).get(
-            "name",
-            city,
-        ),
+        "location": _location(data),
+        "days_returned": len(forecast),
         "forecast": forecast,
+        "source": SOURCE,
     }
 
 
 if __name__ == "__main__":
-    # mcp_client.py launches this as a stdio subprocess.
-    mcp.run(
-        transport="stdio",
-    )
+    # The MCP client launches this as a stdio subprocess.
+    mcp.run(transport="stdio")

@@ -28,7 +28,7 @@ AVIATION_STACK_API_KEY = (
     or os.getenv("AVIATIONSTACK_API_KEY")
 )
 
-OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
+WEATHER_API_KEY = os.getenv("WEATHER_API_KEY")
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 
 WEATHER_SERVER_PATH = BASE_DIR / "custom_weather_mcp_server.py"
@@ -109,7 +109,7 @@ client = MultiServerMCPClient(
             ],
 
             "env": _subprocess_env(
-                OPENWEATHER_API_KEY=OPENWEATHER_API_KEY,
+                WEATHER_API_KEY=WEATHER_API_KEY,
             ),
         },
     }
@@ -148,8 +148,8 @@ async def _get_server_tool(
 
     elif server_name == "weather":
         _require_env(
-            "OPENWEATHER_API_KEY",
-            OPENWEATHER_API_KEY,
+            "WEATHER_API_KEY",
+            WEATHER_API_KEY,
         )
 
         if not WEATHER_SERVER_PATH.is_file():

@@ -16,7 +16,7 @@ Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather,
 - langchain 1.x (`from langchain.agents import create_agent`), langchain-groq
 - langchain-mcp-adapters (MultiServerMCPClient, load_mcp_tools), mcp (FastMCP)
 - FastAPI + Uvicorn, psycopg 3 + psycopg_pool, pydantic v2, pydantic-settings
-- MCP servers: Tavily (search), aviationstack-mcp (stdio via uvx), custom weather server (FastMCP, stdio)
+- MCP servers: Tavily (search), aviationstack-mcp (stdio via uvx), custom weather server (FastMCP, stdio, WeatherAPI.com via WEATHER_API_KEY)
 
 ## Rules
 - Verify every library API against the INSTALLED version (read the package source in .venv/lib/python3.11/site-packages
@@ -57,3 +57,6 @@ Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather,
 - **Command(goto=...)** returned from a node: declare `destinations=(...)` in add_node so the graph diagram is correct.
 - **aviationstack free plan**: `list_airports` / `list_airlines` return `function_access_restricted`. Check each tool
   against the free plan before relying on it; fares are never available.
+- **Key leaks via httpx**: httpx logs every request URL at INFO and puts the URL in exception text. Any API whose key
+  goes in the query string (WeatherAPI.com) must set the `httpx`/`httpcore` loggers to WARNING and build error
+  messages without the URL.
