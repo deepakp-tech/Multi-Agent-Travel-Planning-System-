@@ -1,0 +1,62 @@
+# Multi-Agent Travel Planner (LangGraph + MCP + FastAPI)
+
+> Work in progress: this project is being reworked step by step on the `rework` branch.
+> A full README (architecture, design decisions) comes at the end of the rework.
+
+Based on the open-source demo
+[entbappy/Multi-Agent-System-using-LangGraph-MCP-Supervisor-Guardrails-HITL](https://github.com/entbappy/Multi-Agent-System-using-LangGraph-MCP-Supervisor-Guardrails-HITL).
+
+## Setup
+
+Requires Python 3.11 and [uv](https://docs.astral.sh/uv/) (`uvx` also launches the aviationstack MCP server).
+
+```bash
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python -r requirements-dev.txt
+cp .env.example .env   # then fill in your keys
+```
+
+| Variable | Required | Used for |
+|---|---|---|
+| `GROQ_API_KEY` | yes | LLM (Groq) |
+| `AGENT_MODEL`, `GUARDRAIL_MODEL` | no | Groq model names (defaults: `openai/gpt-oss-120b`, `openai/gpt-oss-20b`) |
+| `DATABASE_URL` | no | PostgreSQL checkpoints; in-memory if unset |
+| `TAVILY_API_KEY` | no | hotel / web search |
+| `AVIATION_STACK_API_KEY` | no | flight data |
+| `WEATHER_API_KEY` | no | weather (WeatherAPI.com) |
+
+## Run
+
+```bash
+.venv/bin/uvicorn app.main:app --reload       # http://127.0.0.1:8000
+```
+
+With Docker:
+
+```bash
+docker build -t travel-planner .
+docker run --rm -p 8000:8000 --env-file .env travel-planner
+```
+
+## Develop
+
+```bash
+.venv/bin/pytest -q
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
+```
+
+## Layout
+
+```
+app/
+  main.py              FastAPI app
+  config.py            settings (pydantic-settings)
+  llm.py               chat model factory
+  checkpointer.py      LangGraph checkpointer (Postgres or in-memory)
+  api/routes.py        HTTP endpoints
+  graph/               state, builder, nodes/
+  mcp/client.py        MCP client + tool helpers
+  mcp/servers/         custom weather MCP server (WeatherAPI.com)
+templates/, static/    web UI
+tests/
+```

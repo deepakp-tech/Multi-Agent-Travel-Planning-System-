@@ -8,15 +8,15 @@ request URL (httpx's default exception text includes the URL, and with it the ke
 
 import logging
 import os
-from pathlib import Path
 from typing import Any
 
 import httpx
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
-BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env")
+# The MCP client passes WEATHER_API_KEY in the subprocess environment. When the
+# server is run standalone, fall back to the nearest .env (searched upwards).
+load_dotenv()
 
 BASE_URL = "https://api.weatherapi.com/v1"
 SOURCE = "weatherapi.com"
