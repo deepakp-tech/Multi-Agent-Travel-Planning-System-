@@ -1,93 +1,118 @@
-"""Human-in-the-loop approval and final response nodes (original behaviour; Step 7 loops back)."""
+"""Human-in-the-loop approval and the final answer.
+
+human_approval pauses the graph with interrupt() and routes on the user's answer:
+approved, or the revision limit reached -> final_agent; changes requested ->
+supervisor (revision mode), with the feedback and the revision count in state.
+"""
+
+from typing import Literal
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langgraph.types import interrupt
+from langgraph.types import Command, interrupt
 
-from app.graph.nodes.common import budget_text, constraints_text, results_text
+from app.graph.nodes.common import budget_text, issues_text, results_text
 from app.graph.state import TravelState
 
-
-async def human_approval_agent(state: TravelState):
-    # Do not wrap interrupt() in try/except: LangGraph uses it to pause execution.
-    review = interrupt(
-        {
-            "question": "Do you approve this itinerary?",
-            "draft_itinerary": state.get("itinerary", ""),
-            "approval_request": state.get("approval_request", ""),
-            "selected_agents": state.get("selected_agents", []),
-            "supervisor_reasoning": state.get("supervisor_reasoning", ""),
-            "expected_response": {
-                "approved": True,
-                "feedback": "Optional revision feedback",
-            },
-        }
-    )
-    return {
-        "approved": bool(review.get("approved", False)),
-        "human_feedback": str(review.get("feedback", "")).strip(),
-        "messages": [AIMessage(content="Human approval step completed.")],
-    }
+APPROVAL_REQUEST = (
+    "Please review the draft itinerary. Approve it to create the final plan, "
+    "or describe the changes you want."
+)
 
 
-def make_final_node(llm: BaseChatModel):
-    async def final_agent(state: TravelState):
-        if state.get("approved", False):
-            review_instruction = (
-                "The user approved the draft. Preserve its decisions while polishing it."
+def make_approval_node(max_revisions: int):
+    async def human_approval(state: TravelState) -> Command[Literal["final_agent", "supervisor"]]:
+        # Nothing may happen before interrupt(): on resume the node runs again from the
+        # top, so any side effect here would happen twice. Never wrap it in try/except.
+        revision = state.get("revision", 0)
+        answer = interrupt(
+            {
+                "question": "Do you approve this itinerary?",
+                "draft_itinerary": state.get("itinerary", ""),
+                "approval_request": APPROVAL_REQUEST,
+                "plan": {
+                    "selected_agents": state.get("selected_agents", []),
+                    "constraints": state.get("trip_constraints", {}),
+                    "reasoning": state.get("supervisor_reasoning", ""),
+                },
+                "agent_status": {
+                    agent: result.get("status")
+                    for agent, result in (state.get("results") or {}).items()
+                },
+                "unresolved_issues": state.get("review_issues", []),
+                "revision": revision,
+                "max_revisions": max_revisions,
+                "agents_run": state.get("agents_run", []),
+                "expected_response": {"approved": True, "feedback": "Changes, if not approved"},
+            }
+        )
+        approved = bool(answer.get("approved", False))
+        feedback = str(answer.get("feedback", "")).strip()
+        if approved or revision >= max_revisions:
+            note = "Draft approved." if approved else "Revision limit reached."
+            return Command(
+                goto="final_agent",
+                update={
+                    "approved": approved,
+                    "human_feedback": feedback,
+                    "revision_limit_reached": not approved,
+                    "messages": [AIMessage(content=note)],
+                },
             )
-        else:
-            feedback = state.get("human_feedback", "") or "Improve the draft before finalizing it."
-            review_instruction = f"""
-The user requested a revision. Apply this feedback carefully:
-{feedback}
-"""
+        return Command(
+            goto="supervisor",
+            update={
+                "approved": False,
+                "human_feedback": feedback,
+                "revision": revision + 1,
+                "review_round": 0,
+                "messages": [AIMessage(content=f"Revision {revision + 1} requested.")],
+            },
+        )
 
-        final_prompt = f"""
-Generate the final travel response for the user.
+    return human_approval
 
-Human Review:
-{review_instruction}
 
-User Request:
-{state["user_query"]}
+FINAL_SYSTEM = """\
+You are a professional travel assistant. Turn the approved draft into the final answer.
+Keep its decisions; do not add places, prices or facts that are not in the draft, the
+specialist facts or the budget. Keep the "from tool" / "estimate" labels on figures and
+say "not available from tools" where data is missing.
+Sections: Trip Summary, Getting There, Where to Stay, Weather, Day-by-Day, Budget,
+Known Gaps (only if there are any). At most 600 words."""
 
-Supervisor Constraints:
-{constraints_text(state)}
 
-Specialist Results (facts with sources):
-{results_text(state)}
+def limit_note(max_revisions: int, feedback: str) -> str:
+    note = (
+        f"\n\n---\n**Note:** the revision limit ({max_revisions}) was reached, "
+        "so this is the last draft"
+    )
+    return note + (f"; your latest feedback was not applied: “{feedback}”." if feedback else ".")
 
-Budget (each figure labelled "from tool" or "estimate"):
-{budget_text(state.get("budget"))}
 
-Draft Itinerary:
-{state.get("itinerary", "")}
-
-Format the final answer beautifully using these sections:
-1. Trip Summary
-2. Flight Information
-3. Hotel Suggestions
-4. Weather Information
-5. Day-by-Day Itinerary
-6. Estimated Budget
-7. Final Recommendations
-
-Important:
-- Be clear and practical.
-- Never invent prices or facts; keep the "from tool" / "estimate" labels on figures.
-- Include weather-based travel advice.
-- Keep the response useful for real travel planning.
-- Incorporate the human feedback when revision was requested.
-"""
+def make_final_node(llm: BaseChatModel, max_revisions: int):
+    async def final_agent(state: TravelState):
+        approved = state.get("approved")
         response = await llm.ainvoke(
             [
-                SystemMessage(content="You are a professional AI travel booking assistant."),
-                HumanMessage(content=final_prompt),
+                SystemMessage(content=FINAL_SYSTEM),
+                HumanMessage(
+                    content=(
+                        f"Draft{'' if approved else ' (last version, not approved)'}:\n"
+                        f"{state.get('itinerary', '')}\n\n"
+                        f"Specialist facts:\n{results_text(state)}\n\n"
+                        f"Budget:\n{budget_text(state.get('budget'))}\n\n"
+                        f"Known gaps:\n{issues_text(state)}"
+                    )
+                ),
             ]
         )
+        final = str(response.content)
+        if state.get("revision_limit_reached"):
+            # Added by code, so the user is always told, whatever the model writes.
+            final += limit_note(max_revisions, state.get("human_feedback", ""))
         return {
-            "final_response": response.content,
+            "final_response": final,
             "messages": [response],
             "llm_calls": state.get("llm_calls", 0) + 1,
         }

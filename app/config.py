@@ -15,6 +15,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+# Product branding, used by the API title, /health and docs.
+APP_NAME = "Sahayatri"
+APP_TAGLINE = "Your multi-agent travel companion"
+SERVICE_ID = "sahayatri"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -40,6 +45,13 @@ class Settings(BaseSettings):
     specialist_timeout_seconds: float = 90.0
     specialist_recursion_limit: int = 12
     tool_result_max_chars: int = 2000  # per MCP tool result, after compaction
+    tool_cache_ttl_seconds: float = Field(default=1800.0, ge=0)  # 0 disables the cache
+    tool_cache_max_entries: int = Field(default=256, ge=1)
+
+    # Review (Step 6) and human revisions (Step 7)
+    review_llm_enabled: bool = True  # cheap LLM check after the deterministic checks
+    max_review_rounds: int = Field(default=1, ge=0)  # re-dispatch rounds per pass
+    max_revisions: int = Field(default=2, ge=0)  # human "request changes" loops
 
     database_url: SecretStr | None = None
 

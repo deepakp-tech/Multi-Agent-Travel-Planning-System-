@@ -1,4 +1,4 @@
-"""FastAPI application entry point.
+"""Sahayatri: FastAPI application entry point.
 
 Run with:  uvicorn app.main:app --reload
 
@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.api.routes import router
 from app.checkpointer import open_checkpointer
-from app.config import PROJECT_ROOT, configure_ssl, get_settings
+from app.config import APP_NAME, APP_TAGLINE, PROJECT_ROOT, configure_ssl, get_settings
 from app.graph.builder import build_graph
 from app.llm import get_models
 from app.mcp.client import open_mcp_tools
@@ -54,10 +54,10 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="TripMate AI",
+    title=APP_NAME,
     description=(
-        "LangGraph Multi-Agent Travel Planner with Supervisor, Guardrails, "
-        "Human-in-the-Loop, and FastAPI Frontend"
+        f"{APP_TAGLINE}. LangGraph multi-agent travel planner with a supervisor, "
+        "guardrails, parallel tool-calling specialists and human-in-the-loop review."
     ),
     version="2.0.0",
     lifespan=lifespan,

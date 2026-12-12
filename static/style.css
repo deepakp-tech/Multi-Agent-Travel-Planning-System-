@@ -96,6 +96,13 @@ body {
   line-height: 1.7;
 }
 
+.hero-section .tagline {
+  margin-bottom: 14px;
+  color: #e2e8f0;
+  font-size: 1.35rem;
+  font-weight: 600;
+}
+
 .planner-card,
 .workflow-section,
 .result-section,

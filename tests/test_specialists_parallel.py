@@ -38,11 +38,11 @@ async def get_forecast(city: str) -> str:
     return '{"city": "Goa", "max_c": 33, "source": "weatherapi.com"}'
 
 
-def result(agent="hotel_agent", facts=(), status="ok") -> AgentResult:
+def result(agent="hotel_agent", facts=(), status="ok", summary="Goa results") -> AgentResult:
     return AgentResult(
         agent=agent,
         status=status,
-        summary="s",
+        summary=summary,
         facts=[{"text": t, "source": s} for t, s in facts],
         sources=[],
         error=None,
@@ -52,10 +52,13 @@ def result(agent="hotel_agent", facts=(), status="ok") -> AgentResult:
 # --- dispatch + reducer ----------------------------------------------------------
 
 
-def test_dispatch_sends_one_branch_per_selected_specialist():
+def test_dispatch_sends_one_branch_per_pending_task():
     sends = dispatch(
         {
-            "selected_agents": ["weather_agent", "flight_agent"],
+            "tasks": [
+                {"task": "weather_agent", "instruction": ""},
+                {"task": "flight_agent", "instruction": "Fix it."},
+            ],
             "trip_constraints": CONSTRAINTS,
             "user_query": "Goa trip",
         }
@@ -63,10 +66,11 @@ def test_dispatch_sends_one_branch_per_selected_specialist():
     assert all(isinstance(send, Send) and send.node == "specialist" for send in sends)
     assert [send.arg["task"] for send in sends] == ["flight_agent", "weather_agent"]
     assert sends[0].arg["constraints"] == CONSTRAINTS
+    assert sends[0].arg["instruction"] == "Fix it."
 
 
-def test_dispatch_goes_straight_to_budget_without_specialists():
-    assert dispatch({"selected_agents": [], "user_query": "q"}) == "budget_agent"
+def test_dispatch_goes_straight_to_budget_without_tasks():
+    assert dispatch({"tasks": [], "user_query": "q"}) == "budget_agent"
 
 
 def test_merge_results_keeps_every_branch():
@@ -76,7 +80,7 @@ def test_merge_results_keeps_every_branch():
 
 
 async def test_specialists_run_concurrently_and_all_results_are_merged(monkeypatch):
-    async def slow_runner(task, constraints, query):
+    async def slow_runner(task, constraints, query, instruction=""):
         await asyncio.sleep(0.3)
         return result(agent=task).model_dump(mode="json")
 
@@ -106,7 +110,8 @@ async def test_specialists_run_concurrently_and_all_results_are_merged(monkeypat
         },
         text=["draft"],
     )
-    graph = build_graph(Models.single(llm), {}, InMemorySaver(), fake_settings())
+    settings = fake_settings(review_llm_enabled=False)
+    graph = build_graph(Models.single(llm), {}, InMemorySaver(), settings)
     config = {"configurable": {"thread_id": "p"}}
     started = time.perf_counter()
     await graph.ainvoke({"user_query": "Goa"}, config)

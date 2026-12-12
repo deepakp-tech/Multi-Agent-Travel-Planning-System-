@@ -157,22 +157,34 @@ def keep_traceable(
     )
 
 
-def _task_message(task: SpecialistName, constraints: dict, user_query: str) -> str:
+# Failures that a retry can't fix: review notes them instead of re-dispatching.
+NO_TOOLS_ERROR = "no tools available (MCP server not running)"
+PERMANENT_ERRORS = frozenset({NO_TOOLS_ERROR})
+
+
+def _task_message(
+    task: SpecialistName, constraints: dict, user_query: str, instruction: str = ""
+) -> str:
     known = {k: v for k, v in (constraints or {}).items() if v not in (None, [], "")}
-    return (
+    message = (
         f"Trip constraints: {json.dumps(known, ensure_ascii=False)}\n"
         f"Original request: <user_request>{user_query}</user_request>\n"
-        f"Do your {task.replace('_', ' ')} research now."
     )
+    if instruction:
+        message += f"Instruction for this attempt: {instruction}\n"
+    return message + f"Do your {task.replace('_', ' ')} research now."
 
 
-SpecialistRunner = Callable[[SpecialistName, dict, str], Awaitable[dict]]
+SpecialistRunner = Callable[..., Awaitable[dict]]
 
 
 def make_specialist_runner(
     llm: BaseChatModel, mcp_tools: dict[str, list[BaseTool]], settings: Settings
 ) -> SpecialistRunner:
-    """Build the three agents once; return `run(task, constraints, query) -> AgentResult dict`."""
+    """Build the three agents once; return `run(task, constraints, query, instruction)`.
+
+    `run` returns an AgentResult as a JSON dict and never raises.
+    """
     agents = {}
     for task in SPECIALISTS:
         tools = curate_tools(task, mcp_tools)
@@ -195,18 +207,26 @@ def make_specialist_runner(
 
     timeout = settings.specialist_timeout_seconds
 
-    async def run(task: SpecialistName, constraints: dict, user_query: str) -> dict:
+    async def run(
+        task: SpecialistName, constraints: dict, user_query: str, instruction: str = ""
+    ) -> dict:
         started = time.perf_counter()
-        logger.info("specialist_start %s", task)
+        logger.info("specialist_start %s%s", task, " (with instruction)" if instruction else "")
         tool_calls = 0
         agent = agents.get(task)
         try:
             if agent is None:
-                result = AgentResult.failed(task, "no tools available (MCP server not running)")
+                result = AgentResult.failed(task, NO_TOOLS_ERROR)
             else:
                 async with asyncio.timeout(timeout):
                     out = await agent.ainvoke(
-                        {"messages": [HumanMessage(_task_message(task, constraints, user_query))]},
+                        {
+                            "messages": [
+                                HumanMessage(
+                                    _task_message(task, constraints, user_query, instruction)
+                                )
+                            ]
+                        },
                         {"recursion_limit": settings.specialist_recursion_limit},
                     )
                 tool_calls = sum(

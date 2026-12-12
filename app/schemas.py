@@ -229,3 +229,47 @@ class BudgetEstimate(_Strict):
     @classmethod
     def _iso(cls, value: object) -> str:
         return normalise_currency(value) or "UNKNOWN"
+
+
+# --- review (Step 6) -------------------------------------------------------------
+
+
+class RedoRequest(_Strict):
+    """A specialist result that does not answer the trip and must be redone."""
+
+    agent: SpecialistName
+    problem: str = Field(description="One sentence: what is wrong, so the agent can fix it.")
+
+
+class ReviewVerdict(_Strict):
+    """Your review of the specialist results."""
+
+    redo: list[RedoRequest] = Field(
+        description="Only results about the wrong place, dates or travellers, or unrelated "
+        "to the request. Empty if every result is usable, even if incomplete."
+    )
+
+
+# --- revision after human feedback (Step 7) ----------------------------------------
+
+
+class RerunTask(_Strict):
+    """A specialist to run again."""
+
+    agent: SpecialistName
+    instruction: str = Field(description="What to do differently, based on the feedback.")
+
+
+class RevisionPlan(_Strict):
+    """How to revise the trip plan after the user's feedback."""
+
+    constraints: TripConstraints = Field(
+        description="The previous constraints with the feedback applied; unchanged otherwise."
+    )
+    rerun: list[RerunTask] = Field(
+        description="Specialists whose research the feedback changes. Others keep their results."
+    )
+    drop: list[SpecialistName] = Field(
+        description="Specialists the user no longer wants (e.g. 'skip flights')."
+    )
+    reasoning: str = Field(description="One short sentence.")

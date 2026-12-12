@@ -1,4 +1,8 @@
+# Sahayatri: your multi-agent travel companion.
 FROM python:3.11-slim
+
+LABEL org.opencontainers.image.title="Sahayatri" \
+      org.opencontainers.image.description="Your multi-agent travel companion"
 
 # uv/uvx: installs Python deps and launches the aviationstack MCP server (stdio).
 COPY --from=ghcr.io/astral-sh/uv:0.13.13 /uv /uvx /bin/

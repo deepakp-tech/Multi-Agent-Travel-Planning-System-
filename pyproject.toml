@@ -1,7 +1,7 @@
 [project]
-name = "travel-planner"
+name = "sahayatri"
 version = "0.1.0"
-description = "Multi-agent travel planner built with LangGraph, MCP and FastAPI"
+description = "Sahayatri: your multi-agent travel companion (LangGraph, MCP, FastAPI)"
 requires-python = ">=3.11,<3.12"
 
 [tool.ruff]

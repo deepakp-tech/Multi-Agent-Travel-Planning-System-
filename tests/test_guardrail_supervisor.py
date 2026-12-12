@@ -172,6 +172,7 @@ async def test_allowed_request_runs_selected_specialists_then_pauses_for_approva
         "specialist",
         "specialist",
         "specialist",
+        "review",
         "budget_agent",
         "itinerary_agent",
         "__interrupt__",
@@ -182,6 +183,9 @@ async def test_allowed_request_runs_selected_specialists_then_pauses_for_approva
     assert constraints["budget_scope"] == "total"
     assert constraints["travelers"] == 2
     assert state["itinerary"] == "draft itinerary"
+    # No MCP tools in tests: every specialist fails permanently, so review notes it
+    # instead of re-dispatching (and makes no LLM call).
+    assert [i["agent"] for i in state["review_issues"]] == list(goa_plan()["selected_agents"])
 
 
 async def test_unselected_specialists_are_skipped():
@@ -194,7 +198,7 @@ async def test_unselected_specialists_are_skipped():
         text=["draft itinerary"],
     )
     nodes, state = await run(llm, "What should I pack for Goa?")
-    assert nodes[:4] == ["guardrail", "supervisor", "specialist", "budget_agent"]
+    assert nodes[:5] == ["guardrail", "supervisor", "specialist", "review", "budget_agent"]
     assert list(state["results"]) == ["weather_agent"]
 
 

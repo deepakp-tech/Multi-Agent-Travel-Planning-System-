@@ -12,7 +12,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
-from app.config import PROJECT_ROOT
+from app.config import APP_NAME, PROJECT_ROOT, SERVICE_ID
 from app.graph.nodes.common import budget_text
 from app.llm import LLMBusyError
 from app.observability import TokenUsageLogger
@@ -30,7 +30,7 @@ class TravelRequest(BaseModel):
 class ApprovalRequest(BaseModel):
     thread_id: str = Field(min_length=1)
     approved: bool
-    feedback: str = ""
+    feedback: str = Field(default="", max_length=1000)
 
 
 def _interrupt_payload(result: dict[str, Any]) -> dict[str, Any] | None:
@@ -75,6 +75,12 @@ def _serialize_result(result: dict[str, Any], thread_id: str) -> dict[str, Any]:
         "guardrail_reason": result.get("guardrail_reason", ""),
         "approved": result.get("approved"),
         "human_feedback": result.get("human_feedback", ""),
+        # Step 6-7: which specialists ran in this pass, what review left unresolved,
+        # and where the human revision loop stands.
+        "agents_run": result.get("agents_run", []),
+        "review_issues": result.get("review_issues", []),
+        "revision": result.get("revision", 0),
+        "revision_limit_reached": result.get("revision_limit_reached", False),
         "llm_calls": result.get("llm_calls", 0),
     }
 
@@ -205,7 +211,8 @@ async def health_check(request: Request):
     state = request.app.state
     return {
         "status": "ok",
-        "message": "TripMate AI API is running",
+        "service": SERVICE_ID,
+        "message": f"{APP_NAME} API is running",
         "storage": state.storage,
         "mcp_tools": {server: len(tools) for server, tools in state.mcp_tools.items()},
         "features": ["input_guardrail", "supervisor_agent", "human_in_the_loop"],

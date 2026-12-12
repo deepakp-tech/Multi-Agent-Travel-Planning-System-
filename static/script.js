@@ -1,4 +1,6 @@
-let currentThreadId = localStorage.getItem("travel_thread_id") || null;
+// Old "travel_thread_id" values are simply ignored after the rename.
+const THREAD_KEY = "sahayatri_thread_id";
+let currentThreadId = localStorage.getItem(THREAD_KEY) || null;
 let latestAnswerMarkdown = "";
 let waitingForApproval = false;
 
@@ -111,8 +113,9 @@ function showApproval(data) {
   waitingForApproval = true;
   const section = document.getElementById("approvalSection");
   const approvalRequest = document.getElementById("approvalRequest");
-  approvalRequest.textContent = data.approval_request ||
-    "Approve the draft or provide feedback before the final plan is generated.";
+  const revision = data.revision ? `Revision ${data.revision}. ` : "";
+  approvalRequest.textContent = revision + (data.approval_request ||
+    "Approve the draft or provide feedback before the final plan is generated.");
   section.classList.remove("hidden");
 }
 
@@ -159,7 +162,7 @@ async function sendMessage() {
     }
 
     currentThreadId = data.thread_id;
-    localStorage.setItem("travel_thread_id", currentThreadId);
+    localStorage.setItem(THREAD_KEY, currentThreadId);
 
     showWorkflow(data);
 
@@ -216,8 +219,15 @@ async function submitApproval(approved) {
     }
 
     showWorkflow(data);
-    hideApproval();
-    showResult(data.answer, data.thread_id, false);
+    if (data.requires_approval) {
+      // Changes were requested: a revised draft is waiting for approval again.
+      feedbackInput.value = "";
+      showResult(data.itinerary || data.answer, data.thread_id, true);
+      showApproval(data);
+    } else {
+      hideApproval();
+      showResult(data.answer, data.thread_id, false);
+    }
   } catch (error) {
     showError(error.message);
   } finally {
@@ -263,7 +273,7 @@ function downloadPDF() {
 
   const options = {
     margin: 0.5,
-    filename: "ai-travel-plan.pdf",
+    filename: "sahayatri-plan.pdf",
     image: {
       type: "jpeg",
       quality: 0.98

@@ -15,6 +15,8 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from app.graph.nodes.common import (
     budget_text,
     constraints_text,
+    feedback_text,
+    issues_text,
     numbered_facts,
     results_text,
 )
@@ -31,6 +33,7 @@ the whole trip: transport, accommodation, food, local transport, activities.
   facts and the constraints.
 - Everything else is basis "estimate", with a realistic amount for the destination.
 - Use the user's budget currency if one is given. Do not add a total: it is computed.
+- If user feedback is given, follow it (e.g. leave out flights the user skipped).
 - notes: at most 40 words."""
 
 ITINERARY_SYSTEM = """\
@@ -39,6 +42,10 @@ You are an expert travel planner. Write a practical day-by-day itinerary in Mark
   numbers, hotel names or forecasts; where something is missing say "not available
   from tools".
 - Keep the budget labels ("from tool" / "estimate") when you mention a figure.
+- Use the budget total and "fits the budget" verdict exactly as given; never recompute
+  them.
+- If there are known gaps, say briefly what is missing.
+- If user feedback is given, apply it: this draft replaces the previous one.
 - At most 450 words. This is a draft for the user to review."""
 
 
@@ -72,6 +79,11 @@ def verify_budget_sources(estimate: BudgetEstimate, results: dict) -> list[dict]
     return lines
 
 
+def _with_feedback(prompt: str, state: TravelState) -> str:
+    feedback = feedback_text(state)
+    return f"{prompt}\n\nUser feedback on the previous draft:\n{feedback}" if feedback else prompt
+
+
 def make_budget_node(llm: BaseChatModel):
     estimator = llm.with_structured_output(
         BudgetEstimate, method="json_schema", strict=True
@@ -82,9 +94,10 @@ def make_budget_node(llm: BaseChatModel):
             [
                 SystemMessage(content=BUDGET_SYSTEM),
                 HumanMessage(
-                    content=(
+                    content=_with_feedback(
                         f"Trip constraints: {constraints_text(state)}\n\n"
-                        f"Specialist results:\n{results_text(state)}"
+                        f"Specialist results:\n{results_text(state)}",
+                        state,
                     )
                 ),
             ]
@@ -107,21 +120,19 @@ def make_budget_node(llm: BaseChatModel):
 
 def make_itinerary_node(llm: BaseChatModel):
     async def itinerary_agent(state: TravelState):
-        prompt = (
+        prompt = _with_feedback(
             f"Request: {state['user_query']}\n\n"
             f"Trip constraints: {constraints_text(state)}\n\n"
             f"Specialist results:\n{results_text(state)}\n\n"
-            f"Budget:\n{budget_text(state.get('budget'))}"
+            f"Budget:\n{budget_text(state.get('budget'))}\n\n"
+            f"Known gaps:\n{issues_text(state)}",
+            state,
         )
         response = await llm.ainvoke(
             [SystemMessage(content=ITINERARY_SYSTEM), HumanMessage(content=prompt)]
         )
         return {
             "itinerary": str(response.content),
-            "approval_request": (
-                "Please review the draft itinerary. Approve it to create the final plan, "
-                "or give feedback for a revision."
-            ),
             "messages": [AIMessage(content="Draft itinerary created for human review.")],
         }
 

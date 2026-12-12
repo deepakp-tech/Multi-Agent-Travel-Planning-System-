@@ -10,14 +10,27 @@ from typing import Annotated, Any, TypedDict
 
 from langchain_core.messages import AnyMessage
 
+# Value that deletes an agent's result in the `results` reducer (e.g. "skip flights").
+# None rather than a custom object: state must stay JSON-serialisable.
+DROP_RESULT = None
 
-def merge_results(left: dict[str, dict] | None, right: dict[str, dict] | None) -> dict[str, dict]:
-    """Reducer for `results`: each specialist adds its own key.
+
+def merge_results(
+    left: dict[str, dict] | None, right: dict[str, dict | None] | None
+) -> dict[str, dict]:
+    """Reducer for `results`: each specialist adds or replaces its own key.
 
     Parallel branches each return {"<agent>": {...}}; LangGraph applies their updates
-    with this function, so no branch overwrites another's result.
+    with this function, so no branch overwrites another's result. A value of
+    DROP_RESULT removes that agent's result.
     """
-    return {**(left or {}), **(right or {})}
+    merged = dict(left or {})
+    for agent, result in (right or {}).items():
+        if result is DROP_RESULT:
+            merged.pop(agent, None)
+        else:
+            merged[agent] = result
+    return merged
 
 
 class TravelState(TypedDict, total=False):
@@ -30,12 +43,21 @@ class TravelState(TypedDict, total=False):
     guardrail_reason: str
 
     # Supervisor
-    selected_agents: list[str]  # specialists only; budget + itinerary always run
+    selected_agents: list[str]  # specialists in the plan; budget + itinerary always run
     trip_constraints: dict[str, Any]  # TripConstraints.model_dump(mode="json")
     supervisor_reasoning: str
 
+    # Specialists to run next: [{"task", "instruction"}]. Written by the supervisor (first
+    # pass or revision) and by review (redo); `dispatch` turns it into Sends.
+    tasks: list[dict[str, str]]
+    agents_run: list[str]  # specialists run in the current pass, redos included
+
     # Specialists: agent name -> AgentResult.model_dump(mode="json")
     results: Annotated[dict[str, dict], merge_results]
+
+    # Review: rounds used in this pass, and problems left unresolved ([{"agent","problem"}])
+    review_round: int
+    review_issues: list[dict[str, str]]
 
     # Budget (BudgetEstimate + computed total/verdict) and itinerary
     budget: dict[str, Any]
@@ -45,14 +67,17 @@ class TravelState(TypedDict, total=False):
     approval_request: str
     approved: bool
     human_feedback: str
+    revision: int  # number of "request changes" loops so far
+    revision_limit_reached: bool
     final_response: str
 
     llm_calls: int
 
 
 class SpecialistTask(TypedDict):
-    """Payload of the Send that starts one specialist branch (Step 5)."""
+    """Payload of the Send that starts one specialist branch."""
 
     task: str
     constraints: dict[str, Any]
     user_query: str
+    instruction: str  # "" on a first attempt; what to fix on a redo or revision

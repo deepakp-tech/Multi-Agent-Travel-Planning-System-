@@ -92,3 +92,17 @@ def budget_text(budget: dict | None) -> str:
     if budget.get("notes"):
         lines.append(f"Notes: {budget['notes']}")
     return "\n".join(lines)
+
+
+def issues_text(state) -> str:
+    """Unresolved review issues, for prompts that must be honest about missing data."""
+    issues = state.get("review_issues") or []
+    return "\n".join(f"- {i['agent']}: {i['problem']}" for i in issues) or "none"
+
+
+def feedback_text(state) -> str:
+    """The user's latest revision feedback (wrapped as data), or "" on a first draft."""
+    feedback = (state.get("human_feedback") or "").strip()
+    if not state.get("revision") or not feedback:
+        return ""
+    return f"<user_feedback>{feedback}</user_feedback>"

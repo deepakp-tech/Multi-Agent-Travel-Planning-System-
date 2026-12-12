@@ -1,7 +1,9 @@
 # Project context for Claude Code
 
 ## What this is
-A multi-agent travel-planning system built with LangGraph + MCP + FastAPI.
+**Sahayatri** ("Your multi-agent travel companion"): a multi-agent travel-planning system built with
+LangGraph + MCP + FastAPI. Brand strings live in app/config.py (APP_NAME, APP_TAGLINE, SERVICE_ID) and in
+templates/index.html.
 It started from an open-source demo (entbappy/Multi-Agent-System-using-LangGraph-MCP-Supervisor-Guardrails-HITL)
 and is being redesigned ("Tier 1 rework") into a properly agentic, async, typed system.
 Keep one honest credit line to the original in the README. Work happens on the `rework` branch.
@@ -90,12 +92,24 @@ Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather,
 - **create_agent tags its LLM calls with `lc_agent_name`** metadata: the token log shows `specialist:hotel_agent`.
 - **MCP tool interceptors** (`load_mcp_tools(tool_interceptors=[...])`) receive `MCPToolCallRequest` and return a
   `CallToolResult`; ResultSizeCap compacts JSON and caps text (logs `tool_result server.tool chars=a->b`).
+- **MCP interceptor order**: `tool_interceptors=[a, b]` -> `a` is the outermost layer (onion). The cache comes first,
+  so it stores already-capped results. aviationstack returns API errors as normal text `{"ok": false, "error": ...}`
+  (not `isError`), so the cache checks for that before storing.
+- **Command routing + interrupt**: a node returning `Command(goto=...)` needs `destinations=(...)` in add_node for
+  the diagram; on resume the interrupted node re-runs from the top, so nothing with side effects goes before
+  `interrupt()`. Conditional edges can return `list[Send]`; the same `dispatch` function serves supervisor and review.
 - **Token estimates**: the JSON schema (`response_format`) and tool definitions are sent outside the messages and
   can be most of a small prompt; `_estimate_tokens` counts them (from `invocation_params`).
 
 ## TODO
 - **TODO: verify Docker build before deploy.** The image has never been built: check that `docker build` succeeds and
   that the aviationstack MCP server (installed with `uv tool install --python 3.13`) starts inside the container.
+
+### Steps 6-7 (review + HITL loop)
+`tasks` in state is the single source of "specialists to run next" (supervisor first pass, review redo, revision).
+Review is deterministic first; the LLM check (specialist model, ~550-1,250 input tokens) runs only when nothing needs a
+redo and a round is left. Revision keeps untouched results; `merge_results` deletes on `DROP_RESULT` (None).
+Known: with no start date, the weather agent forecasts from today and the itinerary presents those as trip dates.
 
 ### Rate limits: status after Steps 4-5
 Done: model split (specialists on gpt-oss-20b), per-role max_tokens, ChatGroq max_retries=0 + own retry-after retries,

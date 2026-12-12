@@ -1,4 +1,6 @@
-# Multi-Agent Travel Planner (LangGraph + MCP + FastAPI)
+# Sahayatri
+
+**Your multi-agent travel companion.** A multi-agent travel planner built with LangGraph, MCP and FastAPI.
 
 > Work in progress: this project is being reworked step by step on the `rework` branch.
 > A full README (architecture, design decisions) comes at the end of the rework.
@@ -22,6 +24,9 @@ cp .env.example .env   # then fill in your keys
 | `AGENT_MODEL`, `SPECIALIST_MODEL`, `GUARDRAIL_MODEL` | no | Groq model names (defaults: `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `openai/gpt-oss-20b`) |
 | `LLM_CONCURRENCY` | no | LLM calls in flight across all requests (default 2) |
 | `TOOL_RESULT_MAX_CHARS` | no | Cap per MCP tool result (default 2000) |
+| `TOOL_CACHE_TTL_SECONDS` | no | In-memory cache of tool results (default 1800; 0 disables) |
+| `REVIEW_LLM_ENABLED` | no | Cheap LLM check in the review step (default true) |
+| `MAX_REVIEW_ROUNDS`, `MAX_REVISIONS` | no | Review re-dispatch rounds (default 1); human revision loops (default 2) |
 | `DATABASE_URL` | no | PostgreSQL checkpoints; in-memory if unset |
 | `TAVILY_API_KEY` | no | hotel / web search |
 | `AVIATION_STACK_API_KEY` | no | flight data |
@@ -37,8 +42,19 @@ curl localhost:8000/health                    # storage: postgres|memory, MCP to
 With Docker:
 
 ```bash
-docker build -t travel-planner .
-docker run --rm -p 8000:8000 --env-file .env travel-planner
+docker build -t sahayatri .
+docker run --rm -p 8000:8000 --env-file .env sahayatri
+```
+
+## Graph
+
+```
+guardrail -> supervisor --Send--> specialist (flight | hotel | weather, in parallel) -> review
+review --Send--> specialist   (redo failed / off-target results, MAX_REVIEW_ROUNDS)
+review -> budget -> itinerary -> human_approval (interrupt)
+human_approval -> final                       (approved, or MAX_REVISIONS reached)
+human_approval -> supervisor (revision mode)  (re-runs only what the feedback changes)
+guardrail -> blocked                          (off-topic, harmful, prompt injection)
 ```
 
 ## Develop
@@ -59,9 +75,9 @@ app/
   checkpointer.py      LangGraph checkpointer (Postgres pool, or in-memory fallback)
   observability.py     logging + per-node LLM token logging
   api/routes.py        HTTP endpoints
-  graph/               state, builder, nodes/ (guardrail -> supervisor -Send-> specialists -> ...)
+  graph/               state, builder, nodes/ (see the graph below)
   mcp/client.py        one persistent MCP session per server, opened at startup
-  mcp/interceptors.py  caps the size of every MCP tool result
+  mcp/interceptors.py  tool-result cache (TTL) + size cap for every MCP tool result
   mcp/servers/         custom weather MCP server (WeatherAPI.com)
 templates/, static/    web UI
 tests/
