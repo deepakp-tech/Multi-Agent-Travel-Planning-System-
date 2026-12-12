@@ -8,7 +8,8 @@ It started from an open-source demo (entbappy/Multi-Agent-System-using-LangGraph
 and is being redesigned ("Tier 1 rework") into a properly agentic, async, typed system.
 Keep one honest credit line to the original in the README. Work happens on the `rework` branch.
 
-Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather, parallel) -> review
+Target graph: guardrail -> intake -> clarify -> ask_user (interrupt) -> supervisor --Send-->
+specialist(flight|hotel|weather|experiences, parallel) -> review
 (re-dispatch, max 2 rounds) -> budget -> itinerary -> approval (interrupt) -> final; rejected -> supervisor
 (revision mode, max 2). Blocked -> blocked -> END.
 
@@ -85,7 +86,13 @@ Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather,
   (app/llm.py ROLES) near measured peak output.
 - **create_agent strategy, verified live**: bare schema -> ProviderStrategy -> Groq 400 "json mode cannot be combined
   with tool/function calling"; `ToolStrategy(AgentResult)` works.
-- **gpt-oss tool calls sometimes fail with 400 `tool_use_failed`** (malformed call). Random: RateLimitGate retries once.
+- **gpt-oss tool calls sometimes fail with 400 `tool_use_failed`** (malformed call; seen: broken JSON in a long
+  AgentResult facts list, on both 20b and 120b, ~2 in 4 probes). RateLimitGate retries it up to 2 times
+  (`TOOL_USE_FAILED_RETRIES`); one retry was not enough under load.
+- **ChatGroq max_retries=0 also disables retries of connection errors and 5xx**: RateLimitGate retries
+  `APIConnectionError` / `InternalServerError` with backoff (a live network drop caused a 500 before this).
+- **A thread that fails mid-run is stuck**: the interrupt was consumed, so /resume returns 409. Resuming from the last
+  checkpoint (`ainvoke(None, config)`) is not exposed yet (Step 8).
 - **Rate-limit gate** (app/llm.py): ChatGroq max_retries=0; GatedChatGroq wraps `_agenerate` (the path ainvoke,
   with_structured_output and create_agent all use) with a global semaphore + retry-after retries bounded by waiting
   time. Error *codes* (`provider_error_code`) are safe to log; error *messages* can contain the org ID.
@@ -104,6 +111,14 @@ Target graph: guardrail -> supervisor --Send--> specialist(flight|hotel|weather,
 ## TODO
 - **TODO: verify Docker build before deploy.** The image has never been built: check that `docker build` succeeds and
   that the aviationstack MCP server (installed with `uv tool install --python 3.13`) starts inside the container.
+
+### Step 7b (clarifying questions + experiences)
+Gap detection, question rules (kinds, required flags, suggestion validation, never an origin suggestion, max 6) and the
+answer merge are code; the LLM only drafts wording, options and suggestions. The question call and interrupt() are in
+separate nodes (clarify / ask_user) because the interrupted node re-runs on resume. The API validates answers against
+the pending questions before resuming (422 keeps the run paused). A failed redo never replaces a usable result
+(merge_results). Destination-mention review check runs only for city destinations (regions name their cities).
+Measured: Rajasthan run ~2k tokens before the pause, ~22k after (4 specialists + review), 20b still over 8k/min.
 
 ### Steps 6-7 (review + HITL loop)
 `tasks` in state is the single source of "specialists to run next" (supervisor first pass, review redo, revision).

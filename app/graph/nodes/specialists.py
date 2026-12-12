@@ -1,4 +1,4 @@
-"""Flight, hotel and weather specialists: real tool-calling agents.
+"""Flight, hotel, weather and experiences specialists: real tool-calling agents.
 
 Each specialist is a LangChain `create_agent` ReAct loop, built once at startup,
 with a curated tool list and a typed result (AgentResult). Only that compact
@@ -46,7 +46,7 @@ Rules:
 - Call tools with arguments specific to this trip (city names, airport codes, dates).
   Make at most {max_calls} tool calls in total.
 - Finish by calling AgentResult with agent="{agent}": a summary of at most 60 words and
-  at most 6 facts."""
+  at most 6 facts, each under 20 words. Keep the JSON simple and valid."""
 
 PROMPTS: dict[SpecialistName, str] = {
     "flight_agent": """\
@@ -59,19 +59,28 @@ Tools:
 The aviation API has a tiny quota; if it returns an error, continue with web_search.
 """,
     "hotel_agent": """\
-You find places to stay at the destination that fit the travellers and the budget.
+You find places to stay at the destination that fit the travellers, the budget and the
+stay_type in the constraints (and the places, if listed).
 Tool: web_search. Prefer named hotels or areas with prices per night; give a price only
 if a search result states it, with that result's URL.
 """,
     "weather_agent": """\
 You report the weather for the trip. Today is {today}.
 Tools: get_forecast (up to 14 days ahead) and get_current_weather.
-If the trip starts within 14 days, or no start date is given, use get_forecast for the
-trip length. If it starts later, use get_current_weather and say the forecast for the
-travel dates is not available from tools. Add short packing advice based on the data.
+If the trip starts within 14 days, or no date or month is given, use get_forecast for
+the trip length. If it starts later (or only a later travel_month is given), use
+get_current_weather and say the forecast for the travel dates is not available from
+tools. Add short packing advice based on the data.
+""",
+    "experiences_agent": """\
+You find things to do at the destination that match the interests, the places and the
+pace in the constraints. Tool: web_search. Search for specific attractions and
+experiences (e.g. "Jaisalmer desert safari Sam sand dunes", "Amber Fort Jaipur tickets").
+Name each attraction and where it is; give opening hours, entry fees or prices only if
+a search result states them, with that result's URL.
 """,
 }
-MAX_TOOL_CALLS = {"flight_agent": 2, "hotel_agent": 2, "weather_agent": 2}
+MAX_TOOL_CALLS = {"flight_agent": 2, "hotel_agent": 2, "weather_agent": 2, "experiences_agent": 2}
 
 
 class WebSearchArgs(BaseModel):
@@ -104,7 +113,7 @@ def curate_tools(task: SpecialistName, mcp_tools: dict[str, list[BaseTool]]) -> 
     web = [web_search_tool(by_name["tavily_search"])] if "tavily_search" in by_name else []
     if task == "flight_agent":
         return web + [by_name[name] for name in AVIATIONSTACK_ALLOWED if name in by_name]
-    if task == "hotel_agent":
+    if task in ("hotel_agent", "experiences_agent"):
         return web
     return [by_name[name] for name in WEATHER_TOOLS if name in by_name]
 
@@ -179,11 +188,15 @@ SpecialistRunner = Callable[..., Awaitable[dict]]
 
 
 def make_specialist_runner(
-    llm: BaseChatModel, mcp_tools: dict[str, list[BaseTool]], settings: Settings
+    llm: BaseChatModel,
+    mcp_tools: dict[str, list[BaseTool]],
+    settings: Settings,
+    llm_overrides: dict[str, BaseChatModel] | None = None,
 ) -> SpecialistRunner:
-    """Build the three agents once; return `run(task, constraints, query, instruction)`.
+    """Build the agents once; return `run(task, constraints, query, instruction)`.
 
-    `run` returns an AgentResult as a JSON dict and never raises.
+    `llm_overrides` gives a specialist its own model (experiences runs on the 120b model,
+    a separate tokens-per-minute bucket). `run` returns an AgentResult dict, never raises.
     """
     agents = {}
     for task in SPECIALISTS:
@@ -193,7 +206,7 @@ def make_specialist_runner(
             continue
         prompt = PROMPTS[task] + "\n" + RULES
         agents[task] = create_agent(
-            llm,
+            (llm_overrides or {}).get(task, llm),
             tools,
             system_prompt=prompt.format(
                 today=date.today().isoformat(), agent=task, max_calls=MAX_TOOL_CALLS[task]

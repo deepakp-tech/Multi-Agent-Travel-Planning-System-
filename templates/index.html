@@ -98,6 +98,24 @@
       </div>
     </section>
 
+    <section id="clarifySection" class="approval-section clarify-section hidden">
+      <div class="approval-icon">🧭</div>
+      <div class="approval-content">
+        <span class="eyebrow">Before I plan</span>
+        <h2>A few quick questions</h2>
+        <p>Suggested answers are pre-filled. Change anything that's wrong, then continue.</p>
+        <form id="clarifyForm" class="clarify-form" onsubmit="return false;"></form>
+        <div class="approval-actions">
+          <button id="continueBtn" class="approve-btn" type="button" onclick="submitClarification(false)">
+            Continue
+          </button>
+          <button id="useSuggestionsBtn" class="revise-btn" type="button" onclick="submitClarification(true)">
+            Use suggestions
+          </button>
+        </div>
+      </div>
+    </section>
+
     <section id="approvalSection" class="approval-section hidden">
       <div class="approval-icon">👤</div>
       <div class="approval-content">

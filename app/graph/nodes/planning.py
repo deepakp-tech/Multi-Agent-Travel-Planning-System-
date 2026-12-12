@@ -18,6 +18,7 @@ from app.graph.nodes.common import (
     feedback_text,
     issues_text,
     numbered_facts,
+    plan_notes,
     results_text,
 )
 from app.graph.state import TravelState
@@ -38,13 +39,16 @@ the whole trip: transport, accommodation, food, local transport, activities.
 
 ITINERARY_SYSTEM = """\
 You are an expert travel planner. Write a practical day-by-day itinerary in Markdown.
+- Build the activities from the experiences_agent facts (name the attractions) and match
+  the interests, places and pace in the constraints.
 - Use the specialist facts and the budget lines as given. Never invent prices, flight
   numbers, hotel names or forecasts; where something is missing say "not available
   from tools".
 - Keep the budget labels ("from tool" / "estimate") when you mention a figure.
 - Use the budget total and "fits the budget" verdict exactly as given; never recompute
   them.
-- If there are known gaps, say briefly what is missing.
+- If there are known gaps, say briefly what is missing. Do not plan anything listed under
+  "Not planned". If no dates are given, do not state calendar dates (use Day 1, Day 2).
 - If user feedback is given, apply it: this draft replaces the previous one.
 - At most 450 words. This is a draft for the user to review."""
 
@@ -125,7 +129,8 @@ def make_itinerary_node(llm: BaseChatModel):
             f"Trip constraints: {constraints_text(state)}\n\n"
             f"Specialist results:\n{results_text(state)}\n\n"
             f"Budget:\n{budget_text(state.get('budget'))}\n\n"
-            f"Known gaps:\n{issues_text(state)}",
+            f"Known gaps:\n{issues_text(state)}\n\n"
+            f"Not planned:\n{chr(10).join(plan_notes(state)) or 'none'}",
             state,
         )
         response = await llm.ainvoke(

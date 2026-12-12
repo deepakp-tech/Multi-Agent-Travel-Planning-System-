@@ -26,6 +26,8 @@ cp .env.example .env   # then fill in your keys
 | `TOOL_RESULT_MAX_CHARS` | no | Cap per MCP tool result (default 2000) |
 | `TOOL_CACHE_TTL_SECONDS` | no | In-memory cache of tool results (default 1800; 0 disables) |
 | `REVIEW_LLM_ENABLED` | no | Cheap LLM check in the review step (default true) |
+| `EXPERIENCES_MODEL` | no | Model for the experiences agent (default `openai/gpt-oss-120b`, a separate rate-limit bucket) |
+| `HOME_COUNTRY` | no | Hint for suggested destinations/currency in clarifying questions (default India) |
 | `MAX_REVIEW_ROUNDS`, `MAX_REVISIONS` | no | Review re-dispatch rounds (default 1); human revision loops (default 2) |
 | `DATABASE_URL` | no | PostgreSQL checkpoints; in-memory if unset |
 | `TAVILY_API_KEY` | no | hotel / web search |
@@ -49,7 +51,8 @@ docker run --rm -p 8000:8000 --env-file .env sahayatri
 ## Graph
 
 ```
-guardrail -> supervisor --Send--> specialist (flight | hotel | weather, in parallel) -> review
+guardrail -> intake -> clarify -> ask_user (interrupt: questions with suggested answers)
+  -> supervisor --Send--> specialist (flight | hotel | weather | experiences, parallel) -> review
 review --Send--> specialist   (redo failed / off-target results, MAX_REVIEW_ROUNDS)
 review -> budget -> itinerary -> human_approval (interrupt)
 human_approval -> final                       (approved, or MAX_REVISIONS reached)

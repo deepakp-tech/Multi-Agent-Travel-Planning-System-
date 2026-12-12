@@ -12,8 +12,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SpecialistName = Literal["flight_agent", "hotel_agent", "weather_agent"]
-SPECIALISTS: tuple[SpecialistName, ...] = ("flight_agent", "hotel_agent", "weather_agent")
+SpecialistName = Literal["flight_agent", "hotel_agent", "weather_agent", "experiences_agent"]
+SPECIALISTS: tuple[SpecialistName, ...] = (
+    "flight_agent",
+    "hotel_agent",
+    "weather_agent",
+    "experiences_agent",
+)
 
 GuardrailCategory = Literal["travel", "off_topic", "harmful", "prompt_injection"]
 
@@ -32,6 +37,8 @@ _CURRENCY_ALIASES = {
     "৳": "BDT",
 }
 _ISO_CURRENCY = re.compile(r"^[A-Z]{3}$")
+_YEAR_MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+Pace = Literal["relaxed", "balanced", "packed"]
 
 
 def normalise_currency(value: object) -> str | None:
@@ -68,6 +75,9 @@ class TripConstraints(_Strict):
     origin: str | None = Field(description="City the traveller starts from.")
     destination: str | None = Field(description="Main destination city or region.")
     start_date: str | None = Field(description="YYYY-MM-DD, only if a date is stated or implied.")
+    travel_month: str | None = Field(
+        description="YYYY-MM when only a month is given (e.g. 'in January' -> next January)."
+    )
     duration_days: int | None = Field(description="Trip length in days.")
     travelers: int | None = Field(description="Number of people travelling.")
     budget_amount: float | None = Field(description="Budget as a plain number, e.g. 40000.")
@@ -76,7 +86,17 @@ class TripConstraints(_Strict):
         description="Whether the budget covers the whole trip or each person."
     )
     travel_style: str | None = Field(description="e.g. budget, mid-range, luxury, backpacking.")
-    preferences: list[str] = Field(description="Explicit wishes such as beaches or vegetarian.")
+    preferences: list[str] = Field(description="Other explicit wishes, e.g. 'no early flights'.")
+    places: list[str] = Field(
+        description="Specific cities or towns to visit within the destination."
+    )
+    interests: list[str] = Field(
+        description="What the user wants to do or see, e.g. forts, beaches."
+    )
+    pace: Pace | None = Field(description="Only if the user says how busy the days should be.")
+    stay_type: str | None = Field(description="e.g. hotel, homestay, hostel, heritage hotel.")
+    transport_pref: str | None = Field(description="How to get there: flight, train, road, any.")
+    food_pref: str | None = Field(description="e.g. vegetarian, vegan, local cuisine.")
 
     @field_validator("budget_currency", mode="before")
     @classmethod
@@ -92,6 +112,16 @@ class TripConstraints(_Strict):
             return date.fromisoformat(value).isoformat()
         except ValueError:
             return None  # an unparseable date is treated as "not stated"
+
+    @field_validator("travel_month")
+    @classmethod
+    def _year_month(cls, value: str | None) -> str | None:
+        return value if value is None or _YEAR_MONTH.match(value) else None
+
+    @field_validator("places", "interests", "preferences")
+    @classmethod
+    def _clean_list(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(v.strip() for v in value if v and v.strip()))[:8]
 
     @field_validator("duration_days", "travelers")
     @classmethod
@@ -123,16 +153,36 @@ class TripConstraints(_Strict):
             budget_scope=None,
             travel_style=None,
             preferences=[],
+            travel_month=None,
+            places=[],
+            interests=[],
+            pace=None,
+            stay_type=None,
+            transport_pref=None,
+            food_pref=None,
         )
 
 
+class IntakeResult(_Strict):
+    """What the user's request says about the trip."""
+
+    constraints: TripConstraints
+    destination_kind: Literal["city", "region", "country", "unknown"] = Field(
+        description="city: one town (Goa counts as a city-sized destination); region: a state "
+        "or area with several cities (Rajasthan, Kerala); country; unknown: no destination."
+    )
+    request_scope: Literal["full_plan", "specific_question"] = Field(
+        description="full_plan: plan a trip; specific_question: one narrow question "
+        "(what to pack, best time to visit, visa rules)."
+    )
+
+
 class SupervisorPlan(_Strict):
-    """The supervisor's routing decision plus the constraints every agent works from."""
+    """The supervisor's choice of specialists for this request."""
 
     selected_agents: list[SpecialistName] = Field(
         description="Specialists to run. Budget and itinerary always run afterwards."
     )
-    constraints: TripConstraints
     reasoning: str = Field(description="One short sentence explaining the choice of agents.")
 
     @field_validator("selected_agents")
@@ -273,3 +323,45 @@ class RevisionPlan(_Strict):
         description="Specialists the user no longer wants (e.g. 'skip flights')."
     )
     reasoning: str = Field(description="One short sentence.")
+
+
+# --- clarifying questions (Step 7b) ----------------------------------------------
+
+QuestionField = Literal[
+    "destination",
+    "origin",
+    "dates",
+    "duration_days",
+    "travelers",
+    "budget",
+    "places",
+    "interests",
+    "pace",
+    "stay_type",
+    "transport_pref",
+    "food_pref",
+]
+QuestionKind = Literal["number", "date", "choice", "multi_choice", "text", "money"]
+
+
+class DraftQuestion(_Strict):
+    """One clarifying question, with a suggested answer the user can accept."""
+
+    field: QuestionField
+    question: str = Field(description="Short, friendly question, at most 15 words.")
+    options: list[str] = Field(
+        description="3-6 options for destination, places, interests or stay_type; else []."
+    )
+    suggested_answer: str | None = Field(
+        description="A sensible default in the format of the field (see the instructions), "
+        "or null if there is no reasonable suggestion."
+    )
+    reason_for_suggestion: str = Field(
+        description="At most 12 words. Budgets: start with 'Estimate:'."
+    )
+
+
+class DraftQuestions(_Strict):
+    """Clarifying questions for the fields you were asked about."""
+
+    questions: list[DraftQuestion]

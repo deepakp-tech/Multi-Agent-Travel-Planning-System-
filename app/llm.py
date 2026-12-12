@@ -52,6 +52,9 @@ def _retry_after_seconds(exc: groq.APIStatusError) -> float | None:
     return None
 
 
+TOOL_USE_FAILED_RETRIES = 2
+
+
 class RateLimitGate:
     """Global concurrency cap plus retry-after-aware retries for every LLM call.
 
@@ -73,20 +76,36 @@ class RateLimitGate:
         self.max_total_wait_seconds = max_total_wait_seconds
 
     async def run(self, call: Callable[[], Awaitable[T]], model: str) -> T:
-        attempt, waited, retried_tool_use = 0, 0.0, False
+        attempt, waited, tool_use_retries = 0, 0.0, 0
         while True:
+            reason = "Rate limited"
             async with self.semaphore:  # released while we sleep below
                 try:
                     return await call()
                 except groq.RateLimitError as exc:
                     wait = _retry_after_seconds(exc)
+                except (groq.APIConnectionError, groq.InternalServerError) as exc:
+                    # Network drops, timeouts and 5xx are transient. ChatGroq's own
+                    # retries are off (max_retries=0), so they are retried here, with
+                    # backoff and the same limits as 429s (found live in Step 7b).
+                    reason, wait = f"Transient {type(exc).__name__}", None
                 except groq.BadRequestError as exc:
-                    # gpt-oss occasionally emits a malformed tool call; Groq rejects it
-                    # with 400 tool_use_failed. It is random, so one immediate retry.
-                    if provider_error_code(exc) != "tool_use_failed" or retried_tool_use:
+                    # gpt-oss sometimes emits a malformed tool call (seen: broken JSON in a
+                    # long AgentResult facts list); Groq rejects it with 400
+                    # tool_use_failed. It is random, so a few immediate retries. Measured
+                    # Dec 2026: one retry was not enough under load (Step 7b).
+                    if (
+                        provider_error_code(exc) != "tool_use_failed"
+                        or tool_use_retries >= TOOL_USE_FAILED_RETRIES
+                    ):
                         raise
-                    retried_tool_use = True
-                    logger.warning("tool_use_failed on %s: retrying once", model)
+                    tool_use_retries += 1
+                    logger.warning(
+                        "tool_use_failed on %s: retry %d/%d",
+                        model,
+                        tool_use_retries,
+                        TOOL_USE_FAILED_RETRIES,
+                    )
                     continue
                 except groq.APIStatusError as exc:
                     if exc.status_code == 413:
@@ -100,7 +119,8 @@ class RateLimitGate:
                 or waited + wait > self.max_total_wait_seconds
             ):
                 logger.warning(
-                    "Rate limited on %s: giving up (attempt %d, retry-after %.1fs, waited %.1fs)",
+                    "%s on %s: giving up (attempt %d, retry-after %.1fs, waited %.1fs)",
+                    reason,
                     model,
                     attempt + 1,
                     wait,
@@ -109,7 +129,7 @@ class RateLimitGate:
                 raise LLMBusyError(model)
             attempt += 1
             waited += wait
-            logger.warning("Rate limited on %s: retry %d in %.1fs", model, attempt, wait)
+            logger.warning("%s on %s: retry %d in %.1fs", reason, model, attempt, wait)
             await asyncio.sleep(wait)
 
 
@@ -149,6 +169,7 @@ class RoleConfig:
 ROLES = {
     "guardrail": RoleConfig(max_tokens=250, reasoning_effort="low"),  # peak ~115
     "supervisor": RoleConfig(max_tokens=1000, reasoning_effort="medium"),  # peak ~560
+    "clarifier": RoleConfig(max_tokens=1600, reasoning_effort="low"),  # up to 6 questions
     "specialist": RoleConfig(max_tokens=900, reasoning_effort="low"),  # peak ~550
     "writer": RoleConfig(max_tokens=2200, reasoning_effort="low"),  # itinerary peak ~1,580
 }
@@ -157,14 +178,23 @@ ROLES = {
 @dataclass(frozen=True)
 class Models:
     guardrail: BaseChatModel  # small, fast classifier
-    supervisor: BaseChatModel  # routing + constraint extraction
-    specialist: BaseChatModel  # flight / hotel / weather tool-calling agents
+    supervisor: BaseChatModel  # intake extraction + task planning + revisions
+    specialist: BaseChatModel  # flight / hotel / weather tool-calling agents, review
     writer: BaseChatModel  # budget, itinerary, final answer
+    experiences: BaseChatModel  # experiences agent (a different TPM bucket than specialist)
+    clarifier: BaseChatModel  # clarifying questions
 
     @classmethod
     def single(cls, llm: BaseChatModel) -> "Models":
         """Use one model for every role (tests)."""
-        return cls(guardrail=llm, supervisor=llm, specialist=llm, writer=llm)
+        return cls(
+            guardrail=llm,
+            supervisor=llm,
+            specialist=llm,
+            writer=llm,
+            experiences=llm,
+            clarifier=llm,
+        )
 
 
 def _model(name: str, role: str, settings: Settings, gate: RateLimitGate) -> GatedChatGroq:
@@ -192,4 +222,6 @@ def get_models(settings: Settings | None = None) -> Models:
         supervisor=_model(settings.agent_model, "supervisor", settings, gate),
         specialist=_model(settings.specialist_model, "specialist", settings, gate),
         writer=_model(settings.agent_model, "writer", settings, gate),
+        experiences=_model(settings.experiences_model, "specialist", settings, gate),
+        clarifier=_model(settings.agent_model, "clarifier", settings, gate),
     )

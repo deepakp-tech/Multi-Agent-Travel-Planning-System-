@@ -2,12 +2,15 @@
 const THREAD_KEY = "sahayatri_thread_id";
 let currentThreadId = localStorage.getItem(THREAD_KEY) || null;
 let latestAnswerMarkdown = "";
-let waitingForApproval = false;
+// What the current thread is waiting for: null, "clarification" or "approval".
+let waitingFor = null;
+let pendingQuestions = [];
 
 const AGENT_LABELS = {
   flight_agent: "✈️ Flight Agent",
   hotel_agent: "🏨 Hotel Agent",
   weather_agent: "🌦️ Weather Agent",
+  experiences_agent: "🎯 Experiences Agent",
   budget_agent: "💰 Budget Agent",
   itinerary_agent: "🗓️ Itinerary Agent"
 };
@@ -32,6 +35,8 @@ function setLoading(isLoading, mode = "draft") {
   sendBtn.disabled = isLoading;
   approveBtn.disabled = isLoading;
   reviseBtn.disabled = isLoading;
+  document.getElementById("continueBtn").disabled = isLoading;
+  document.getElementById("useSuggestionsBtn").disabled = isLoading;
 
   if (isLoading && mode === "draft") {
     btnText.classList.add("hidden");
@@ -110,7 +115,7 @@ function showResult(answer, threadId, isDraft = false) {
 }
 
 function showApproval(data) {
-  waitingForApproval = true;
+  waitingFor = "approval";
   const section = document.getElementById("approvalSection");
   const approvalRequest = document.getElementById("approvalRequest");
   const revision = data.revision ? `Revision ${data.revision}. ` : "";
@@ -120,7 +125,7 @@ function showApproval(data) {
 }
 
 function hideApproval() {
-  waitingForApproval = false;
+  if (waitingFor === "approval") waitingFor = null;
   document.getElementById("approvalSection").classList.add("hidden");
   document.getElementById("approvalFeedback").value = "";
 }
@@ -128,8 +133,10 @@ function hideApproval() {
 async function sendMessage() {
   hideError();
 
-  if (waitingForApproval) {
-    showError("Please approve or revise the current draft before starting another plan.");
+  if (waitingFor) {
+    showError(waitingFor === "clarification"
+      ? "Please answer the questions (or use the suggestions) before starting another plan."
+      : "Please approve or revise the current draft before starting another plan.");
     return;
   }
 
@@ -161,18 +168,7 @@ async function sendMessage() {
       throw new Error(withRequestId(data, "Something went wrong."));
     }
 
-    currentThreadId = data.thread_id;
-    localStorage.setItem(THREAD_KEY, currentThreadId);
-
-    showWorkflow(data);
-
-    if (data.requires_approval) {
-      showResult(data.itinerary || data.answer, data.thread_id, true);
-      showApproval(data);
-    } else {
-      hideApproval();
-      showResult(data.answer, data.thread_id, false);
-    }
+    handleResponse(data);
   } catch (error) {
     showError(error.message);
   } finally {
@@ -183,7 +179,7 @@ async function sendMessage() {
 async function submitApproval(approved) {
   hideError();
 
-  if (!currentThreadId || !waitingForApproval) {
+  if (!currentThreadId || waitingFor !== "approval") {
     showError("There is no draft waiting for approval.");
     return;
   }
@@ -200,15 +196,15 @@ async function submitApproval(approved) {
   setLoading(true, "approval");
 
   try {
-    const response = await fetch("/api/travel/approve", {
+    const response = await fetch("/api/travel/resume", {
       method: "POST",
       headers: {
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
         thread_id: currentThreadId,
-        approved: approved,
-        feedback: feedback
+        type: "approval",
+        payload: { approved: approved, feedback: feedback }
       })
     });
 
@@ -218,16 +214,8 @@ async function submitApproval(approved) {
       throw new Error(withRequestId(data, "Could not resume the travel workflow."));
     }
 
-    showWorkflow(data);
-    if (data.requires_approval) {
-      // Changes were requested: a revised draft is waiting for approval again.
-      feedbackInput.value = "";
-      showResult(data.itinerary || data.answer, data.thread_id, true);
-      showApproval(data);
-    } else {
-      hideApproval();
-      showResult(data.answer, data.thread_id, false);
-    }
+    feedbackInput.value = "";
+    handleResponse(data);
   } catch (error) {
     showError(error.message);
   } finally {
@@ -313,3 +301,225 @@ document.addEventListener("keydown", function(event) {
     sendMessage();
   }
 });
+
+// --- responses and clarifying questions (Step 7b) -----------------------------------
+
+function handleResponse(data) {
+  currentThreadId = data.thread_id;
+  localStorage.setItem(THREAD_KEY, currentThreadId);
+  const pending = data.requires_input ? data.requires_input.type : null;
+
+  if (pending === "clarification") {
+    hideApproval();
+    showClarification(data.requires_input.questions || []);
+    return;
+  }
+  hideClarification();
+  showWorkflow(data);
+  if (pending === "approval") {
+    // A first draft, or a revised draft after "request changes".
+    showResult(data.itinerary || data.answer, data.thread_id, true);
+    showApproval(data);
+  } else {
+    hideApproval();
+    showResult(data.answer, data.thread_id, false);
+  }
+}
+
+// All text from the server (questions, options, suggestions) is set with textContent,
+// never innerHTML: it is model output and must not be able to inject markup.
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function chipGroup(options, selected, multiple) {
+  const row = el("div", "question-row");
+  options.forEach((option) => {
+    const chip = el("button", "chip", option);
+    chip.type = "button";
+    chip.dataset.value = option;
+    if (selected.includes(option)) chip.classList.add("selected");
+    chip.onclick = () => {
+      if (!multiple) row.querySelectorAll(".chip").forEach((c) => c.classList.remove("selected"));
+      chip.classList.toggle("selected", multiple ? !chip.classList.contains("selected") : true);
+    };
+    row.appendChild(chip);
+  });
+  return row;
+}
+
+function suggestionText(q) {
+  const s = q.suggested_answer;
+  if (s === null || s === undefined) return "";
+  if (q.kind === "money") {
+    return `${s.currency} ${Number(s.amount).toLocaleString()} ${s.scope === "per_person" ? "per person" : "total"}`;
+  }
+  return Array.isArray(s) ? s.join(", ") : String(s);
+}
+
+function renderQuestion(q) {
+  const box = el("div", "question");
+  box.dataset.id = q.id;
+  box.appendChild(el("label", "question-label", q.question + (q.required ? " *" : "")));
+  const s = q.suggested_answer;
+
+  if (q.kind === "choice" || q.kind === "multi_choice") {
+    const multiple = q.kind === "multi_choice";
+    const chosen = s === null || s === undefined ? [] : (Array.isArray(s) ? s : [String(s)]);
+    box.appendChild(chipGroup(q.options, chosen, multiple));
+    if (q.allow_other) {
+      const other = el("input", "other-input");
+      other.type = "text";
+      other.maxLength = 200;
+      other.placeholder = multiple ? "Other (comma-separated)" : "Or type your own";
+      const extra = chosen.filter((v) => !q.options.includes(v));
+      other.value = extra.join(", ");
+      box.appendChild(other);
+    }
+  } else if (q.kind === "money") {
+    const row = el("div", "question-row");
+    const amount = el("input", "money-amount");
+    amount.type = "number";
+    amount.min = "1";
+    amount.placeholder = "Amount";
+    const currency = el("select", "money-currency");
+    const codes = ["INR", "USD", "EUR", "GBP"];
+    if (s && !codes.includes(s.currency)) codes.unshift(s.currency);
+    codes.forEach((code) => currency.appendChild(el("option", "", code)));
+    if (s) {
+      amount.value = s.amount;
+      currency.value = s.currency;
+    }
+    row.appendChild(amount);
+    row.appendChild(currency);
+    box.appendChild(row);
+    const scope = chipGroup(["total", "per person"], [s && s.scope === "per_person" ? "per person" : "total"], false);
+    scope.classList.add("money-scope");
+    box.appendChild(scope);
+  } else if (q.kind === "date") {
+    const row = el("div", "question-row");
+    const month = el("input", "date-month");
+    month.type = "month";
+    const day = el("input", "date-day");
+    day.type = "date";
+    day.title = "Exact start date (optional)";
+    if (typeof s === "string") (s.length === 7 ? month : day).value = s;
+    row.appendChild(month);
+    row.appendChild(el("span", "question-hint", "or exact date"));
+    row.appendChild(day);
+    box.appendChild(row);
+  } else {
+    const input = el("input", "plain-input");
+    input.type = q.kind === "number" ? "number" : "text";
+    if (q.kind === "number") input.min = "1";
+    input.maxLength = 200;
+    if (s !== null && s !== undefined) input.value = s;
+    if (q.field === "origin") input.placeholder = "e.g. your home city";
+    box.appendChild(input);
+  }
+
+  const hint = suggestionText(q);
+  if (hint) {
+    box.appendChild(el("div", "question-hint", `Suggested: ${hint}${q.reason_for_suggestion ? " — " + q.reason_for_suggestion : ""}`));
+  }
+  box.appendChild(el("div", "question-error hidden"));
+  return box;
+}
+
+function showClarification(questions) {
+  waitingFor = "clarification";
+  pendingQuestions = questions;
+  const form = document.getElementById("clarifyForm");
+  form.replaceChildren(...questions.map(renderQuestion));
+  const section = document.getElementById("clarifySection");
+  section.classList.remove("hidden");
+  section.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function hideClarification() {
+  if (waitingFor === "clarification") waitingFor = null;
+  document.getElementById("clarifySection").classList.add("hidden");
+}
+
+function readAnswer(q, box) {
+  const selected = [...box.querySelectorAll(".question-row:not(.money-scope) .chip.selected")]
+    .map((c) => c.dataset.value);
+  if (q.kind === "choice" || q.kind === "multi_choice") {
+    const other = box.querySelector(".other-input");
+    const extra = other && other.value.trim()
+      ? (q.kind === "multi_choice" ? other.value.split(",").map((v) => v.trim()).filter(Boolean) : [other.value.trim()])
+      : [];
+    if (q.kind === "choice") return extra[0] || selected[0] || null;
+    const all = [...selected, ...extra];
+    return all.length ? all : null;
+  }
+  if (q.kind === "money") {
+    const amount = box.querySelector(".money-amount").value;
+    if (!amount) return null;
+    const scope = box.querySelector(".money-scope .chip.selected");
+    return {
+      amount: Number(amount),
+      currency: box.querySelector(".money-currency").value,
+      scope: scope && scope.dataset.value === "per person" ? "per_person" : "total"
+    };
+  }
+  if (q.kind === "date") {
+    return box.querySelector(".date-day").value || box.querySelector(".date-month").value || null;
+  }
+  const value = box.querySelector(".plain-input").value.trim();
+  return value || null;
+}
+
+function showFieldErrors(errors) {
+  document.querySelectorAll("#clarifyForm .question").forEach((box) => {
+    const target = box.querySelector(".question-error");
+    const message = errors[box.dataset.id];
+    target.textContent = message || "";
+    target.classList.toggle("hidden", !message);
+  });
+}
+
+async function submitClarification(useSuggestions) {
+  hideError();
+  if (!currentThreadId || waitingFor !== "clarification") {
+    showError("There are no questions waiting for answers.");
+    return;
+  }
+  const answers = {};
+  if (!useSuggestions) {
+    document.querySelectorAll("#clarifyForm .question").forEach((box) => {
+      const q = pendingQuestions.find((item) => item.id === box.dataset.id);
+      const value = q ? readAnswer(q, box) : null;
+      if (value !== null) answers[q.id] = value;
+    });
+  }
+  showFieldErrors({});
+  setLoading(true, "approval");
+  try {
+    const response = await fetch("/api/travel/resume", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        thread_id: currentThreadId,
+        type: "clarification",
+        payload: { answers: answers, use_suggestions: useSuggestions }
+      })
+    });
+    const data = await response.json();
+    if (response.status === 422 && data.field_errors) {
+      showFieldErrors(data.field_errors);
+      throw new Error(data.error);
+    }
+    if (!response.ok || !data.success) {
+      throw new Error(withRequestId(data, "Could not continue planning."));
+    }
+    handleResponse(data);
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    setLoading(false, "approval");
+  }
+}

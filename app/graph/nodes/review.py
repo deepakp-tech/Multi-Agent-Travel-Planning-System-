@@ -69,13 +69,15 @@ def place_words(destination: str) -> list[str]:
     return specific or words or [head.strip()]
 
 
-def mentions_destination(result: dict, destination: str) -> bool:
+def mentions_destination(result: dict, destination: str, places: list[str] = ()) -> bool:
+    """True if the result names the destination, or one of the places within it."""
     text = " ".join(
         [result.get("summary", "")]
         + [f"{f.get('text', '')} {f.get('source', '')}" for f in result.get("facts", [])]
         + list(result.get("sources", []))
     ).casefold()
-    return any(re.search(rf"\b{re.escape(w)}", text) for w in place_words(destination))
+    words = [w for place in [destination, *places] for w in place_words(place)]
+    return any(re.search(rf"\b{re.escape(w)}", text) for w in words)
 
 
 def _critical_gap(agent: str, result: dict, constraints: dict) -> str | None:
@@ -90,9 +92,18 @@ def _critical_gap(agent: str, result: dict, constraints: dict) -> str | None:
     return None
 
 
-def check_results(targets: list[str], results: dict, constraints: dict) -> list[Finding]:
-    """Deterministic review of the specialists that ran in this round (no LLM)."""
+def check_results(
+    targets: list[str], results: dict, constraints: dict, destination_kind: str = "city"
+) -> list[Finding]:
+    """Deterministic review of the specialists that ran in this round (no LLM).
+
+    The "mentions the destination" check runs only for a city, or when specific places
+    are known: results for a region (Rajasthan) name its cities (Jaipur), which code
+    can't map back to the region, so that check is left to the LLM review.
+    """
     destination = (constraints or {}).get("destination")
+    places = (constraints or {}).get("places") or []
+    check_place = destination_kind == "city" or bool(places)
     findings = []
     for agent in targets:
         result = results.get(agent)
@@ -116,7 +127,7 @@ def check_results(targets: list[str], results: dict, constraints: dict) -> list[
                     )
                 )
             continue
-        if destination and not mentions_destination(result, destination):
+        if check_place and destination and not mentions_destination(result, destination, places):
             findings.append(
                 Finding(
                     agent,
@@ -197,7 +208,9 @@ def make_review_node(llm: BaseChatModel, settings: Settings):
         round_ = state.get("review_round", 0)
         can_redo = round_ < max_rounds
 
-        findings = check_results(targets, results, constraints)
+        findings = check_results(
+            targets, results, constraints, state.get("destination_kind") or "city"
+        )
         if settings.review_llm_enabled and can_redo and not any(f.redo for f in findings):
             reviewable = [a for a in targets if results.get(a, {}).get("status") != "failed"]
             if reviewable:

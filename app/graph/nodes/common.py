@@ -106,3 +106,80 @@ def feedback_text(state) -> str:
     if not state.get("revision") or not feedback:
         return ""
     return f"<user_feedback>{feedback}</user_feedback>"
+
+
+def _month_name(year_month: str) -> str:
+    year, month = year_month.split("-")
+    names = "January February March April May June July August September October November December"
+    return f"{names.split()[int(month) - 1]} {year}"
+
+
+def plan_notes(state) -> list[str]:
+    """What could not be planned because a required detail is still missing (code-written)."""
+    c = state.get("trip_constraints") or {}
+    if not c.get("destination"):
+        return ["Nothing researched: no destination provided."]
+    if state.get("request_scope", "full_plan") != "full_plan":
+        return []
+    notes = []
+    if not c.get("origin"):
+        notes.append("Flights not planned: starting city not provided.")
+    elif (c.get("transport_pref") or "").lower() in ("train", "road", "bus", "car"):
+        notes.append(f"Flights not planned: you prefer to travel by {c['transport_pref']}.")
+    if not (c.get("start_date") or c.get("travel_month")):
+        notes.append("Travel dates not provided: weather shown is the current forecast.")
+    if not c.get("budget_amount"):
+        notes.append("No budget provided: costs are estimates, not checked against a budget.")
+    return notes
+
+
+def planning_for(constraints: dict, full_plan: bool = True) -> str:
+    """One line summarising the final constraints, so wrong values are easy to spot.
+
+    For a narrow question (full_plan=False) only the known values are shown.
+    """
+    c = constraints or {}
+    travelers, days = c.get("travelers"), c.get("duration_days")
+    parts = [
+        c.get("destination") or "destination not provided",
+        f"{travelers} traveller{'s' if travelers != 1 else ''}"
+        if travelers
+        else "travellers not provided",
+        f"{days} day{'s' if days != 1 else ''}" if days else "days not provided",
+        f"from {c['origin']}" if c.get("origin") else "origin not provided",
+    ]
+    if c.get("start_date"):
+        parts.append(f"starting {c['start_date']}")
+    elif c.get("travel_month"):
+        parts.append(f"in {_month_name(c['travel_month'])}")
+    else:
+        parts.append("dates not provided")
+    if c.get("budget_amount"):
+        scope = "per person" if c.get("budget_scope") == "per_person" else "total"
+        parts.append(f"budget {c.get('budget_currency') or ''} {c['budget_amount']:,.0f} {scope}")
+    else:
+        parts.append("budget not provided")
+    if c.get("places"):
+        parts.append("places: " + ", ".join(c["places"]))
+    if c.get("interests"):
+        parts.append("interests: " + ", ".join(c["interests"]))
+    if c.get("pace"):
+        parts.append(f"{c['pace']} pace")
+    if not full_plan:
+        parts = [p for p in parts if "not provided" not in p]
+    return "**Planning for:** " + " · ".join(parts)
+
+
+def plan_header(state) -> str:
+    """Code-written header for every draft and final plan: the constraints actually used,
+    the assumptions taken from suggestions, and what could not be planned."""
+    full_plan = state.get("request_scope", "full_plan") == "full_plan"
+    lines = [planning_for(state.get("trip_constraints") or {}, full_plan)]
+    if state.get("assumptions"):
+        lines.append("**Assumptions** (from suggestions; tell me if any are wrong):")
+        lines += [f"- {a}" for a in state["assumptions"]]
+    notes = plan_notes(state)
+    if notes:
+        lines.append("**Not planned:**")
+        lines += [f"- {n}" for n in notes]
+    return "\n".join(lines) + "\n\n---\n\n"

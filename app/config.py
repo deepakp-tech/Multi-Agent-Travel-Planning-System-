@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     agent_model: str = "openai/gpt-oss-120b"  # supervisor, budget, itinerary, final
     specialist_model: str = "openai/gpt-oss-20b"  # flight/hotel/weather agents (and review)
     guardrail_model: str = "openai/gpt-oss-20b"
+    # The experiences agent runs while the 120b model is otherwise idle (specialist phase),
+    # which keeps the 20b model under its tokens-per-minute limit.
+    experiences_model: str = "openai/gpt-oss-120b"
 
     # Rate-limit handling (see app/llm.py)
     llm_concurrency: int = Field(default=2, ge=1)  # LLM calls in flight, across all runs
@@ -47,6 +50,10 @@ class Settings(BaseSettings):
     tool_result_max_chars: int = 2000  # per MCP tool result, after compaction
     tool_cache_ttl_seconds: float = Field(default=1800.0, ge=0)  # 0 disables the cache
     tool_cache_max_entries: int = Field(default=256, ge=1)
+
+    # Clarifying questions (Step 7b): where users most likely live. Only a hint for
+    # suggested destinations and budget currency; the request always wins.
+    home_country: str = "India"
 
     # Review (Step 6) and human revisions (Step 7)
     review_llm_enabled: bool = True  # cheap LLM check after the deterministic checks

@@ -11,7 +11,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langgraph.types import Command, interrupt
 
-from app.graph.nodes.common import budget_text, issues_text, results_text
+from app.graph.nodes.common import budget_text, issues_text, plan_header, results_text
 from app.graph.state import TravelState
 
 APPROVAL_REQUEST = (
@@ -27,8 +27,11 @@ def make_approval_node(max_revisions: int):
         revision = state.get("revision", 0)
         answer = interrupt(
             {
+                "type": "approval",
                 "question": "Do you approve this itinerary?",
-                "draft_itinerary": state.get("itinerary", ""),
+                # The header is written by code from the final constraints, so a wrong
+                # value (or an assumption) is visible before the user approves.
+                "draft_itinerary": plan_header(state) + state.get("itinerary", ""),
                 "approval_request": APPROVAL_REQUEST,
                 "plan": {
                     "selected_agents": state.get("selected_agents", []),
@@ -40,6 +43,7 @@ def make_approval_node(max_revisions: int):
                     for agent, result in (state.get("results") or {}).items()
                 },
                 "unresolved_issues": state.get("review_issues", []),
+                "assumptions": state.get("assumptions", []),
                 "revision": revision,
                 "max_revisions": max_revisions,
                 "agents_run": state.get("agents_run", []),
@@ -78,8 +82,9 @@ You are a professional travel assistant. Turn the approved draft into the final 
 Keep its decisions; do not add places, prices or facts that are not in the draft, the
 specialist facts or the budget. Keep the "from tool" / "estimate" labels on figures and
 say "not available from tools" where data is missing.
-Sections: Trip Summary, Getting There, Where to Stay, Weather, Day-by-Day, Budget,
-Known Gaps (only if there are any). At most 600 words."""
+Sections: Trip Summary, Getting There, Where to Stay, Things to Do, Weather, Day-by-Day,
+Budget, Known Gaps (only if there are any). At most 600 words. Do not repeat the
+"Planning for" / assumptions header: it is added separately."""
 
 
 def limit_note(max_revisions: int, feedback: str) -> str:
@@ -107,7 +112,7 @@ def make_final_node(llm: BaseChatModel, max_revisions: int):
                 ),
             ]
         )
-        final = str(response.content)
+        final = plan_header(state) + str(response.content)
         if state.get("revision_limit_reached"):
             # Added by code, so the user is always told, whatever the model writes.
             final += limit_note(max_revisions, state.get("human_feedback", ""))

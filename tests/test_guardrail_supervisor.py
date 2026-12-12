@@ -7,30 +7,21 @@ from langgraph.checkpoint.memory import InMemorySaver
 from app.graph.builder import build_graph, route_after_guardrail
 from app.graph.nodes.guardrail import BLOCKED_MESSAGES, MAX_QUERY_CHARS, UNAVAILABLE
 from app.llm import Models
-from app.schemas import GuardrailDecision, SupervisorPlan, TripConstraints
-from tests.fakes import BUDGET, FakeChatModel, fake_settings
+from app.schemas import (
+    AgentResult,
+    BudgetEstimate,
+    DraftQuestions,
+    GuardrailDecision,
+    IntakeResult,
+    ReviewVerdict,
+    RevisionPlan,
+    SupervisorPlan,
+    TripConstraints,
+)
+from tests.fakes import ALL_AGENTS, BUDGET, FULL_GOA, FakeChatModel, fake_settings, intake, plan
 
 GOA = "5 days in Goa from Bhubaneswar under ₹40,000 for 2 people"
 TRAVEL = {"category": "travel", "reason": "Trip planning request."}
-
-
-def goa_plan(agents=("flight_agent", "hotel_agent", "weather_agent")) -> dict:
-    return {
-        "selected_agents": list(agents),
-        "constraints": {
-            "origin": "Bhubaneswar",
-            "destination": "Goa",
-            "start_date": None,
-            "duration_days": 5,
-            "travelers": 2,
-            "budget_amount": 40000,
-            "budget_currency": "₹",
-            "budget_scope": "total",
-            "travel_style": None,
-            "preferences": [],
-        },
-        "reasoning": "Full trip with an origin, so all three specialists.",
-    }
 
 
 async def run(llm: FakeChatModel, query: str):
@@ -58,28 +49,28 @@ async def run(llm: FakeChatModel, query: str):
     ],
 )
 def test_currency_is_normalised_to_iso_4217(raw, expected):
-    data = goa_plan()["constraints"] | {"budget_currency": raw}
+    data = FULL_GOA | {"budget_currency": raw}
     assert TripConstraints.model_validate(data).budget_currency == expected
 
 
 def test_unknown_or_impossible_values_become_null():
-    data = goa_plan()["constraints"] | {
+    data = FULL_GOA | {
         "budget_amount": None,
         "start_date": "next week",
+        "travel_month": "January",
         "travelers": 0,
     }
     constraints = TripConstraints.model_validate(data)
     assert constraints.budget_currency is None  # no amount -> no currency/scope
     assert constraints.budget_scope is None
     assert constraints.start_date is None
+    assert constraints.travel_month is None
     assert constraints.travelers is None
 
 
 def test_supervisor_plan_dedupes_agents_in_canonical_order():
-    plan = SupervisorPlan.model_validate(
-        goa_plan(agents=["weather_agent", "flight_agent", "weather_agent"])
-    )
-    assert plan.selected_agents == ["flight_agent", "weather_agent"]
+    result = SupervisorPlan.model_validate(plan(["weather_agent", "flight_agent", "weather_agent"]))
+    assert result.selected_agents == ["flight_agent", "weather_agent"]
 
 
 def _assert_strict(node: dict, path: str = "$") -> None:
@@ -93,7 +84,19 @@ def _assert_strict(node: dict, path: str = "$") -> None:
                 _assert_strict(child, f"{path}.{key}")
 
 
-@pytest.mark.parametrize("schema", [GuardrailDecision, SupervisorPlan])
+@pytest.mark.parametrize(
+    "schema",
+    [
+        GuardrailDecision,
+        IntakeResult,
+        SupervisorPlan,
+        DraftQuestions,
+        AgentResult,
+        ReviewVerdict,
+        RevisionPlan,
+        BudgetEstimate,
+    ],
+)
 def test_schemas_are_valid_for_groq_strict_mode(schema):
     """Strict mode needs every property required and no extra properties, at every level."""
     _assert_strict(convert_to_json_schema(schema, strict=True))
@@ -132,7 +135,8 @@ async def test_guardrail_retries_malformed_output_once():
     llm = FakeChatModel(
         {
             "GuardrailDecision": [{"category": "maybe"}, TRAVEL],
-            "SupervisorPlan": [goa_plan(agents=[])],
+            "IntakeResult": [intake()],
+            "SupervisorPlan": [plan([])],
             "BudgetEstimate": [BUDGET],
         },
         text=["itinerary"],
@@ -162,16 +166,21 @@ async def test_overlong_request_is_blocked_without_an_llm_call():
 
 async def test_allowed_request_runs_selected_specialists_then_pauses_for_approval():
     llm = FakeChatModel(
-        {"GuardrailDecision": [TRAVEL], "SupervisorPlan": [goa_plan()], "BudgetEstimate": [BUDGET]},
+        {
+            "GuardrailDecision": [TRAVEL],
+            "IntakeResult": [intake(budget_currency="₹")],
+            "SupervisorPlan": [plan()],
+            "BudgetEstimate": [BUDGET],
+        },
         text=["draft itinerary"],
     )
     nodes, state = await run(llm, GOA)
     assert nodes == [
         "guardrail",
+        "intake",
+        "clarify",  # everything known: no clarification interrupt
         "supervisor",
-        "specialist",
-        "specialist",
-        "specialist",
+        *["specialist"] * 4,
         "review",
         "budget_agent",
         "itinerary_agent",
@@ -185,27 +194,40 @@ async def test_allowed_request_runs_selected_specialists_then_pauses_for_approva
     assert state["itinerary"] == "draft itinerary"
     # No MCP tools in tests: every specialist fails permanently, so review notes it
     # instead of re-dispatching (and makes no LLM call).
-    assert [i["agent"] for i in state["review_issues"]] == list(goa_plan()["selected_agents"])
+    assert [i["agent"] for i in state["review_issues"]] == ALL_AGENTS
 
 
 async def test_unselected_specialists_are_skipped():
     llm = FakeChatModel(
         {
             "GuardrailDecision": [TRAVEL],
-            "SupervisorPlan": [goa_plan(agents=["weather_agent"])],
+            "IntakeResult": [intake(scope="specific_question")],
+            "SupervisorPlan": [plan(["weather_agent"])],
             "BudgetEstimate": [BUDGET],
         },
         text=["draft itinerary"],
     )
     nodes, state = await run(llm, "What should I pack for Goa?")
-    assert nodes[:5] == ["guardrail", "supervisor", "specialist", "review", "budget_agent"]
+    assert nodes[:7] == [
+        "guardrail",
+        "intake",
+        "clarify",
+        "supervisor",
+        "specialist",
+        "review",
+        "budget_agent",
+    ]
     assert list(state["results"]) == ["weather_agent"]
 
 
 async def test_supervisor_errors_are_not_hidden():
     """A supervisor failure surfaces instead of silently running every agent."""
     llm = FakeChatModel(
-        {"GuardrailDecision": [TRAVEL], "SupervisorPlan": [RuntimeError("Groq outage")]}
+        {
+            "GuardrailDecision": [TRAVEL],
+            "IntakeResult": [intake()],
+            "SupervisorPlan": [RuntimeError("Groq outage")],
+        }
     )
     with pytest.raises(RuntimeError, match="Groq outage"):
         await run(llm, GOA)

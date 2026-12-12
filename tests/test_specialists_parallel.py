@@ -24,10 +24,16 @@ from app.graph.builder import build_graph, dispatch
 from app.graph.nodes.planning import verify_budget_sources
 from app.graph.nodes.specialists import keep_traceable, make_specialist_runner
 from app.graph.state import merge_results
-from app.llm import LLMBusyError, LLMRequestTooLargeError, Models, RateLimitGate
+from app.llm import (
+    TOOL_USE_FAILED_RETRIES,
+    LLMBusyError,
+    LLMRequestTooLargeError,
+    Models,
+    RateLimitGate,
+)
 from app.mcp.interceptors import ResultSizeCap, cap_text
 from app.schemas import AgentResult, BudgetEstimate
-from tests.fakes import BUDGET, FakeChatModel, fake_settings
+from tests.fakes import ALL_AGENTS, BUDGET, FakeChatModel, fake_settings, intake, plan
 
 CONSTRAINTS = {"destination": "Goa", "origin": "Bhubaneswar"}
 
@@ -88,24 +94,8 @@ async def test_specialists_run_concurrently_and_all_results_are_merged(monkeypat
     llm = FakeChatModel(
         {
             "GuardrailDecision": [{"category": "travel", "reason": "ok"}],
-            "SupervisorPlan": [
-                {
-                    "selected_agents": ["flight_agent", "hotel_agent", "weather_agent"],
-                    "constraints": {
-                        "origin": None,
-                        "destination": "Goa",
-                        "start_date": None,
-                        "duration_days": None,
-                        "travelers": None,
-                        "budget_amount": None,
-                        "budget_currency": None,
-                        "budget_scope": None,
-                        "travel_style": None,
-                        "preferences": [],
-                    },
-                    "reasoning": "r",
-                }
-            ],
+            "IntakeResult": [intake()],
+            "SupervisorPlan": [plan()],
             "BudgetEstimate": [BUDGET],
         },
         text=["draft"],
@@ -117,8 +107,8 @@ async def test_specialists_run_concurrently_and_all_results_are_merged(monkeypat
     await graph.ainvoke({"user_query": "Goa"}, config)
     elapsed = time.perf_counter() - started
     state = (await graph.aget_state(config)).values
-    assert set(state["results"]) == {"flight_agent", "hotel_agent", "weather_agent"}
-    assert elapsed < 0.8  # three 0.3 s branches in parallel, not 0.9 s in sequence
+    assert set(state["results"]) == set(ALL_AGENTS)
+    assert elapsed < 0.8  # four 0.3 s branches in parallel, not 1.2 s in sequence
     assert llm.calls.count("BudgetEstimate") == 1  # budget joins once, after all branches
 
 
@@ -266,7 +256,7 @@ async def test_gate_fails_fast_when_retry_after_is_too_long():
     assert time.perf_counter() - started < 1
 
 
-async def test_gate_retries_tool_use_failed_once():
+async def test_gate_retries_tool_use_failed_a_bounded_number_of_times():
     response = httpx.Response(400, request=httpx.Request("POST", "https://api.groq.com"))
     bad = groq.BadRequestError(
         "error", response=response, body={"error": {"code": "tool_use_failed"}}
@@ -281,11 +271,41 @@ async def test_gate_retries_tool_use_failed_once():
 
     assert await RateLimitGate(2, 0, 1).run(flaky, "m") == "ok"
 
-    async def always_bad():
+    attempts = []
+
+    async def always_bad_counted():
+        attempts.append(1)
         raise bad
 
-    with pytest.raises(groq.BadRequestError):  # only once: a second failure surfaces
-        await RateLimitGate(2, 0, 1).run(always_bad, "m")
+    with pytest.raises(groq.BadRequestError):  # bounded: the third failure surfaces
+        await RateLimitGate(2, 0, 1).run(always_bad_counted, "m")
+    assert len(attempts) == 1 + TOOL_USE_FAILED_RETRIES
+
+
+async def test_gate_retries_connection_errors_and_5xx(monkeypatch):
+    monkeypatch.setattr(asyncio, "sleep", _no_sleep)
+    request = httpx.Request("POST", "https://api.groq.com")
+    errors = [
+        groq.APIConnectionError(request=request),
+        groq.InternalServerError("boom", response=httpx.Response(503, request=request), body=None),
+    ]
+
+    async def flaky():
+        if errors:
+            raise errors.pop(0)
+        return "ok"
+
+    assert await RateLimitGate(2, 5, 20).run(flaky, "m") == "ok"
+
+    async def down():
+        raise groq.APIConnectionError(request=request)
+
+    with pytest.raises(LLMBusyError):  # bounded, like 429s
+        await RateLimitGate(2, 2, 20).run(down, "m")
+
+
+async def _no_sleep(_seconds):
+    return None
 
 
 async def test_gate_caps_total_waiting_time():

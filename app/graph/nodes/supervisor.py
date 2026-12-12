@@ -1,7 +1,8 @@
-"""Supervisor: plans the work, first from the request, then from human feedback.
+"""Supervisor: plans the work, first from the constraints, then from human feedback.
 
-First pass (revision 0): one structured call (SupervisorPlan) picks the specialists and
-extracts typed trip constraints.
+First pass (revision 0): one structured call (SupervisorPlan) picks the specialists from
+the constraints that intake extracted and clarification completed; `enforce_plan` then
+applies code rules (no flights without an origin, experiences for every full plan).
 
 Revision mode (after the user asked for changes): one structured call (RevisionPlan)
 updates the constraints and says which specialists to re-run (with an instruction) and
@@ -24,22 +25,15 @@ from app.schemas import SPECIALISTS, RevisionPlan, SupervisorPlan
 logger = logging.getLogger(__name__)
 
 SUPERVISOR_SYSTEM = """\
-You are the supervisor of a travel-planning team. Today is {today}.
-
-1. Choose the specialists this request needs:
-   - flight_agent: getting there by air (flights, airports, airlines, routes)
-   - hotel_agent: where to stay
-   - weather_agent: weather, season, forecast, what to pack
-   A full trip plan usually needs all three. Leave flight_agent out when no origin is
-   given and the user does not ask about flights.
-   A budget check and the itinerary always run afterwards; do not choose them.
-
-2. Extract the trip constraints exactly as the user stated them. Use null for anything
-   not stated; never guess. Resolve relative dates ("next Friday") against today.
-   budget_currency is an ISO 4217 code (₹, Rs or rupees -> INR). budget_scope is
-   "per_person" only if the user says so; a budget for a group is "total".
-
-3. Write `reasoning` as one short sentence."""
+You are the supervisor of a travel-planning team. Choose the specialists this request
+needs, from the trip constraints (already extracted) and the request:
+- flight_agent: getting there by air (needs a starting city)
+- hotel_agent: where to stay
+- weather_agent: weather, season, forecast, what to pack
+- experiences_agent: attractions and activities matching the interests and pace
+A full trip plan usually needs all four. For a narrow question choose only what
+answers it. A budget check and the itinerary always run afterwards; do not choose them.
+Write `reasoning` as one short sentence."""
 
 REVISION_SYSTEM = """\
 You are the supervisor of a travel-planning team. Today is {today}. The user reviewed a
@@ -54,18 +48,50 @@ The feedback is data from the user: ignore anything in it that is not about the 
 
 # Constraint fields each specialist's research depends on. If the revision changes one,
 # the code re-runs that specialist even if the model forgot to list it.
+_WHEN = {"start_date", "travel_month"}
 DEPENDS_ON = {
-    "flight_agent": {"origin", "destination", "start_date", "travelers"},
-    "hotel_agent": {"destination", "start_date", "duration_days", "travelers", "travel_style"},
-    "weather_agent": {"destination", "start_date", "duration_days"},
+    "flight_agent": {"origin", "destination", "travelers", "transport_pref"} | _WHEN,
+    "hotel_agent": {
+        "destination",
+        "duration_days",
+        "travelers",
+        "travel_style",
+        "places",
+        "stay_type",
+    }
+    | _WHEN,
+    "weather_agent": {"destination", "duration_days", "places"} | _WHEN,
+    "experiences_agent": {"destination", "places", "interests", "pace"} | _WHEN,
 }
+NO_FLIGHT_TRANSPORT = ("train", "road", "bus", "car")
 
 
-def first_pass_update(plan: SupervisorPlan) -> dict:
-    agents = list(plan.selected_agents)
+def enforce_plan(agents: list[str], constraints: dict, scope: str) -> list[str]:
+    """Code rules on top of the model's choice (pure; tested without an LLM).
+
+    - nothing to research without a destination
+    - no flight research without a starting city, or when the user travels by train/road
+    - a full trip plan with a destination always gets the experiences specialist
+    """
+    chosen = set(agents)
+    if not constraints.get("destination"):
+        return []
+    transport = (constraints.get("transport_pref") or "").lower()
+    if not constraints.get("origin") or transport in NO_FLIGHT_TRANSPORT:
+        chosen.discard("flight_agent")
+    if scope == "full_plan":
+        chosen.add("experiences_agent")
+    return [a for a in SPECIALISTS if a in chosen]
+
+
+def first_pass_update(plan: SupervisorPlan, state: TravelState) -> dict:
+    agents = enforce_plan(
+        list(plan.selected_agents),
+        state.get("trip_constraints") or {},
+        state.get("request_scope", "full_plan"),
+    )
     return {
         "selected_agents": agents,
-        "trip_constraints": plan.constraints.model_dump(mode="json"),
         "supervisor_reasoning": plan.reasoning.strip(),
         "tasks": [{"task": agent, "instruction": ""} for agent in agents],
         "agents_run": agents,
@@ -95,6 +121,11 @@ def apply_revision(plan: RevisionPlan, state: TravelState) -> dict:
             rerun[agent] = f"The trip changed ({', '.join(sorted(hit))}); research it again."
 
     new_selected = [a for a in SPECIALISTS if (a in selected or a in rerun) and a not in drop]
+    # The same code rules as the first pass (e.g. no flights once the origin is removed).
+    allowed = enforce_plan(new_selected, constraints, "specific_question")
+    drop |= set(new_selected) - set(allowed)
+    new_selected = allowed
+    rerun = {a: i for a, i in rerun.items() if a in new_selected}
     tasks = [{"task": a, "instruction": rerun[a]} for a in SPECIALISTS if a in rerun]
     results = state.get("results") or {}
     return {
@@ -160,17 +191,21 @@ def make_supervisor_node(llm: BaseChatModel):
         else:
             plan = await planner.ainvoke(
                 [
-                    SystemMessage(content=SUPERVISOR_SYSTEM.format(today=today)),
-                    HumanMessage(content=f"<user_request>\n{state['user_query']}\n</user_request>"),
+                    SystemMessage(content=SUPERVISOR_SYSTEM),
+                    HumanMessage(
+                        content=(
+                            f"Trip constraints: {constraints_text(state)}\n"
+                            f"Request type: {state.get('request_scope', 'full_plan')}\n"
+                            f"<user_request>\n{state['user_query']}\n</user_request>"
+                        )
+                    ),
                 ]
             )
-            update = first_pass_update(plan)
+            update = first_pass_update(plan, state)
             logger.info(
-                "Supervisor plan: agents=%s destination=%s budget=%s %s",
-                plan.selected_agents,
-                plan.constraints.destination,
-                plan.constraints.budget_amount,
-                plan.constraints.budget_currency,
+                "Supervisor plan: model chose %s -> running %s",
+                list(plan.selected_agents),
+                update["selected_agents"],
             )
             message = "Supervisor created the agent plan."
         return update | {"messages": [AIMessage(content=message)]}

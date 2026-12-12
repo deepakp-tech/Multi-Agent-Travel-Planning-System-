@@ -23,11 +23,22 @@ def merge_results(
     Parallel branches each return {"<agent>": {...}}; LangGraph applies their updates
     with this function, so no branch overwrites another's result. A value of
     DROP_RESULT removes that agent's result.
+
+    A failed result never replaces a usable one: if a redo fails (e.g. rate-limited),
+    the previous attempt is kept, marked "partial" with a note, so it stays visible.
     """
     merged = dict(left or {})
     for agent, result in (right or {}).items():
+        previous = merged.get(agent)
         if result is DROP_RESULT:
             merged.pop(agent, None)
+        elif (
+            result.get("status") == "failed"
+            and previous
+            and previous.get("status") in ("ok", "partial")
+        ):
+            note = f"retry failed ({result.get('error') or 'no result'}); kept the earlier result"
+            merged[agent] = previous | {"status": "partial", "error": note}
         else:
             merged[agent] = result
     return merged
@@ -41,6 +52,13 @@ class TravelState(TypedDict, total=False):
     guardrail_allowed: bool
     guardrail_category: str
     guardrail_reason: str
+
+    # Intake + clarification (Step 7b)
+    destination_kind: str  # city | region | country | unknown
+    request_scope: str  # full_plan | specific_question
+    questions: list[dict]  # ClarificationQuestion dicts asked in the one clarification round
+    assumptions: list[str]  # values taken from suggestions, shown in the draft and final plan
+    clarified: bool
 
     # Supervisor
     selected_agents: list[str]  # specialists in the plan; budget + itinerary always run

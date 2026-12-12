@@ -67,3 +67,40 @@ BUDGET = {
     ],
     "notes": "Book early.",
 }
+
+
+# A request where everything is known: clarification asks nothing.
+FULL_GOA = {
+    "origin": "Bhubaneswar",
+    "destination": "Goa",
+    "start_date": None,
+    "travel_month": "2027-01",
+    "duration_days": 5,
+    "travelers": 2,
+    "budget_amount": 40000,
+    "budget_currency": "INR",
+    "budget_scope": "total",
+    "travel_style": None,
+    "preferences": [],
+    "places": [],
+    "interests": ["beaches"],
+    "pace": "balanced",
+    "stay_type": "hotel",
+    "transport_pref": "flight",
+    "food_pref": "local cuisine",
+}
+ALL_AGENTS = ["flight_agent", "hotel_agent", "weather_agent", "experiences_agent"]
+
+
+def intake(constraints: dict | None = None, kind="city", scope="full_plan", **overrides) -> dict:
+    """An IntakeResult answer for FakeChatModel."""
+    return {
+        "constraints": (FULL_GOA if constraints is None else constraints) | overrides,
+        "destination_kind": kind,
+        "request_scope": scope,
+    }
+
+
+def plan(agents=ALL_AGENTS) -> dict:
+    """A SupervisorPlan answer for FakeChatModel."""
+    return {"selected_agents": list(agents), "reasoning": "r"}

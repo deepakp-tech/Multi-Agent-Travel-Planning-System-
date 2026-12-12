@@ -21,12 +21,16 @@ from app.graph.state import DROP_RESULT, merge_results
 from app.llm import Models
 from app.mcp.interceptors import ToolResultCache
 from app.schemas import RevisionPlan, TripConstraints
-from tests.fakes import BUDGET, FakeChatModel, fake_settings
+from tests.fakes import ALL_AGENTS, BUDGET, FULL_GOA, FakeChatModel, fake_settings, intake, plan
 
 GOA = {**TripConstraints.empty().model_dump(), "destination": "Goa", "origin": "Bhubaneswar"}
 ALL = ["flight_agent", "hotel_agent", "weather_agent"]
 TRAVEL = {"category": "travel", "reason": "ok"}
-PLAN = {"selected_agents": ALL, "constraints": GOA, "reasoning": "r"}
+FIRST_PASS = {
+    "GuardrailDecision": [TRAVEL],
+    "IntakeResult": [intake()],  # everything known: no clarification
+    "SupervisorPlan": [plan()],
+}
 
 
 def ok(agent: str, text: str = "Goa fact 30°C ₹2,500", status: str = "ok", error=None) -> dict:
@@ -293,7 +297,9 @@ async def test_reject_at_the_revision_limit_goes_to_final(approval_answer):
 
 async def test_interrupt_payload_has_draft_plan_status_and_issues(approval_answer):
     _, payload = await approval_answer({"approved": True}, revision=1)
-    assert payload["draft_itinerary"] == "draft"
+    assert payload["type"] == "approval"
+    assert payload["draft_itinerary"].startswith("**Planning for:** Goa")  # code header
+    assert payload["draft_itinerary"].endswith("draft")
     assert payload["plan"]["selected_agents"] == ALL
     assert payload["plan"]["constraints"]["destination"] == "Goa"
     assert payload["agent_status"] == {"flight_agent": "partial"}
@@ -370,7 +376,7 @@ def scripted_runner(monkeypatch):
 
 async def test_only_the_failed_specialist_is_redispatched(scripted_runner):
     llm = FakeChatModel(
-        {"GuardrailDecision": [TRAVEL], "SupervisorPlan": [PLAN], "BudgetEstimate": [BUDGET]},
+        FIRST_PASS | {"BudgetEstimate": [BUDGET]},
         text=["draft"],
     )
     graph = build_graph(Models.single(llm), {}, InMemorySaver(), fake_settings())
@@ -380,8 +386,10 @@ async def test_only_the_failed_specialist_is_redispatched(scripted_runner):
         nodes.extend(update)
     assert nodes == [
         "guardrail",
+        "intake",
+        "clarify",
         "supervisor",
-        *["specialist"] * 3,
+        *["specialist"] * 4,
         "review",
         "specialist",  # flight only
         "review",
@@ -393,7 +401,7 @@ async def test_only_the_failed_specialist_is_redispatched(scripted_runner):
     assert [c[0] for c in scripted_runner].count("hotel_agent") == 1
     assert "timed out" in scripted_runner[-1][1]  # the redo got a refined instruction
     state = (await graph.aget_state(config)).values
-    assert {a: r["status"] for a, r in state["results"].items()} == dict.fromkeys(ALL, "ok")
+    assert {a: r["status"] for a, r in state["results"].items()} == dict.fromkeys(ALL_AGENTS, "ok")
     # No LLM review: round 1 had a deterministic redo, round 2 has no redo budget left.
     assert "ReviewVerdict" not in llm.calls
 
@@ -401,11 +409,10 @@ async def test_only_the_failed_specialist_is_redispatched(scripted_runner):
 async def test_reject_reruns_only_what_the_feedback_changes_then_approve(scripted_runner):
     llm = FakeChatModel(
         {
-            "GuardrailDecision": [TRAVEL],
-            "SupervisorPlan": [PLAN],
+            **FIRST_PASS,
             "RevisionPlan": [
                 {
-                    "constraints": GOA,
+                    "constraints": FULL_GOA,  # unchanged: no forced reruns
                     "rerun": [{"agent": "hotel_agent", "instruction": "Cheaper hotels."}],
                     "drop": ["flight_agent"],
                     "reasoning": "r",
@@ -437,19 +444,20 @@ async def test_reject_reruns_only_what_the_feedback_changes_then_approve(scripte
     ]
     assert scripted_runner == [("hotel_agent", "Cheaper hotels.")]
     state = (await graph.aget_state(config)).values
-    assert set(state["results"]) == {"hotel_agent", "weather_agent"}  # flight dropped
+    assert set(state["results"]) == {"hotel_agent", "weather_agent", "experiences_agent"}
     assert state["revision"] == 1 and state["itinerary"] == "draft 2"
     assert state["agents_run"] == ["hotel_agent"]
 
     result = await graph.ainvoke(Command(resume={"approved": True}), config)
-    assert result["final_response"] == "final plan"
+    assert result["final_response"].startswith("**Planning for:** Goa")
+    assert result["final_response"].endswith("final plan")
     body = _serialize_result(result, "rev")
     assert body["revision"] == 1 and body["requires_approval"] is False
 
 
 async def test_revision_limit_ends_with_the_last_draft_and_a_note(scripted_runner):
     llm = FakeChatModel(
-        {"GuardrailDecision": [TRAVEL], "SupervisorPlan": [PLAN], "BudgetEstimate": [BUDGET]},
+        FIRST_PASS | {"BudgetEstimate": [BUDGET]},
         text=["draft 1", "final plan"],
     )
     graph = build_graph(Models.single(llm), {}, InMemorySaver(), fake_settings(max_revisions=0))
@@ -458,6 +466,6 @@ async def test_revision_limit_ends_with_the_last_draft_and_a_note(scripted_runne
     result = await graph.ainvoke(
         Command(resume={"approved": False, "feedback": "add a spa day"}), config
     )
-    assert result["final_response"].startswith("final plan")
+    assert "---\n\nfinal plan" in result["final_response"]
     assert "revision limit (0) was reached" in result["final_response"]
     assert "add a spa day" in result["final_response"]
