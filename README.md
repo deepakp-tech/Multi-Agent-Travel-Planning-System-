@@ -90,6 +90,38 @@ cd frontend && npm test && npm run lint       # Vitest + React Testing Library; 
 | `npm test` | Vitest (jsdom) |
 | `npm run lint` | ESLint + `tsc --noEmit` |
 
+## Evaluate
+
+A golden dataset (60 cases in `evals/golden/`: normal, edge, out-of-scope, adversarial) runs
+through the real graph. Clarifying questions are answered from each case, then the draft is
+approved. Deterministic checks cover behaviour, guardrail category, constraints, questions,
+schema, budget arithmetic, traceability, required/forbidden text and leakage. An LLM judge
+(`gemini-3.8-flash`, fallback qwen on Groq; never the generator's gpt-oss family) scores relevance,
+correctness, helpfulness and claim-level faithfulness. Gemini 3.6+ ignores temperature, so its
+consistency is measured rather than assumed; every report records the judge models, settings, rubric
+hashes and date, and judge scores are only diffed between runs with the same judge setup.
+
+```bash
+make eval-smoke                 # 10 dev cases: the routine check
+make eval SPLIT=test            # full run (resumable: make eval ARGS="--resume RUN_ID")
+make eval-report RUN=<run_id>   # rebuild a report
+make eval-calibrate RUN=<run_id>   # sample 20 outputs to score by hand, then eval-calibrate-report
+make judge-models               # Gemini models GOOGLE_API_KEY can use
+make eval SPLIT=test ARGS="--judge-repeats 3"   # median of 3 judgements per metric
+.venv/bin/python -m evals.calibrate consistency <run_id>   # re-judge 5 cases x3: agreement
+```
+
+Tool responses are recorded per case to `evals/cassettes/` on the first run and replayed later
+(`--live` re-records, `--offline` replays with no MCP servers). Reports go to `evals/reports/`.
+Thresholds live in `evals/config.toml`, and a broken one exits non-zero.
+
+### Secrets
+
+`make hooks` enables a pre-commit hook (`.githooks/pre-commit`) that scans staged changes for API-key
+patterns and for the values configured in `.env`, and refuses a staged `.env`. `make secret-scan` checks the
+whole repo plus eval artifacts (runs, cassettes, reports); every eval report runs the same scan over its run
+folder. Findings name the file, line and kind of secret, never the value.
+
 ## Layout
 
 ```
@@ -110,5 +142,6 @@ app/
 frontend/              React + Vite + TypeScript web app (CSS modules, lucide-react, self-hosted fonts)
   src/hooks/useTravelStream.ts   useReducer + fetch/ReadableStream reader for the SSE endpoints
   src/components/      Hero, TripCard, Clarify, Crew, Results, Approval, UnderTheHood
+evals/                 golden dataset, runner, checks, LLM judge, reports, calibration
 tests/
 ```

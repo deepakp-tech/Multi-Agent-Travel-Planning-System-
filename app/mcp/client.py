@@ -15,8 +15,10 @@ import logging
 import os
 import shutil
 import sys
+from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from pathlib import Path
+from typing import Any
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -94,8 +96,14 @@ def build_connections(settings: Settings) -> tuple[dict[str, dict], dict[str, st
     return connections, skipped
 
 
-async def open_mcp_tools(stack: AsyncExitStack, settings: Settings) -> McpTools:
-    """Start one session per MCP server (kept open by `stack`) and load its tools."""
+async def open_mcp_tools(
+    stack: AsyncExitStack, settings: Settings, extra_interceptors: Sequence[Any] = ()
+) -> McpTools:
+    """Start one session per MCP server (kept open by `stack`) and load its tools.
+
+    `extra_interceptors` go outside the cache and the size cap (the eval harness records
+    and replays tool results there, so it stores exactly what the agent saw).
+    """
     connections, skipped = build_connections(settings)
     tools: McpTools = {name: [] for name in SERVER_NAMES}
 
@@ -115,8 +123,9 @@ async def open_mcp_tools(stack: AsyncExitStack, settings: Settings) -> McpTools:
             # exited by the same task (the lifespan task).
             async with asyncio.timeout(STARTUP_TIMEOUT_SECONDS):
                 session = await stack.enter_async_context(client.session(name))
+                interceptors = [*extra_interceptors, cache, size_cap]
                 tools[name] = await load_mcp_tools(
-                    session, server_name=name, tool_interceptors=[cache, size_cap]
+                    session, server_name=name, tool_interceptors=interceptors
                 )
             logger.info(
                 "MCP server '%s' started: %d tools (%s)",

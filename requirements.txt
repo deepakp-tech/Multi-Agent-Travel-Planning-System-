@@ -12,3 +12,5 @@ python-dotenv==1.2.2
 certifi==2026.6.17
 fastapi==0.136.3
 uvicorn==0.48.0
+# Evaluation judge only (evals/); 4.4.0 is the newest that keeps langchain-core 1.7.x
+langchain-google-genai==4.4.0

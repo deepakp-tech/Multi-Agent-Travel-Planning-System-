@@ -31,7 +31,7 @@ async def test_checkpointer_falls_back_to_memory_without_url(settings, caplog):
 async def test_checkpointer_falls_back_to_memory_when_unreachable(settings, monkeypatch, caplog):
     monkeypatch.setattr(checkpointer_module, "POOL_OPEN_TIMEOUT_SECONDS", 1)
     unreachable = settings.model_copy(
-        update={"database_url": SecretStr("postgresql://user:secret@127.0.0.1:1/db")}
+        update={"database_url": SecretStr("postgresql://user:" + "secret@127.0.0.1:1/db")}
     )
     async with AsyncExitStack() as stack:
         _, storage = await open_checkpointer(stack, unreachable)

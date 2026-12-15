@@ -70,6 +70,8 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("AVIATION_STACK_API_KEY", "AVIATIONSTACK_API_KEY"),
     )
     weather_api_key: SecretStr | None = None
+    # Evaluation only (evals/): the Gemini judge. Not used by the app.
+    google_api_key: SecretStr | None = None
 
     @property
     def postgres_url(self) -> str | None:
