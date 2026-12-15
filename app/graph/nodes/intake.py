@@ -59,6 +59,7 @@ def make_intake_node(llm: BaseChatModel):
             "destination_kind": result.destination_kind,
             "request_scope": result.request_scope,
             "assumptions": [],
+            "assumed_fields": [],
             "questions": [],
         }
 

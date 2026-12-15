@@ -41,6 +41,27 @@ _YEAR_MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 Pace = Literal["relaxed", "balanced", "packed"]
 
 
+# Words that stay lowercase inside a place name ("Statue of Unity", "Hawa Mahal ki Gali").
+_SMALL_WORDS = {"of", "the", "and", "ki", "ka", "ke", "de", "la", "da", "du", "on", "in"}
+
+
+def title_place(value: str | None) -> str | None:
+    """Title-case a place name the user or the model wrote in lowercase ("odisha" -> "Odisha").
+
+    Only all-lowercase words change, so "McLeod Ganj" or "NYC" are left as written.
+    """
+    if value is None:
+        return None
+    words = value.strip().split()
+    out = []
+    for i, word in enumerate(words):
+        if word != word.lower() or (i > 0 and word in _SMALL_WORDS):
+            out.append(word)
+        else:
+            out.append("-".join(part[:1].upper() + part[1:] for part in word.split("-")))
+    return " ".join(out) or None
+
+
 def normalise_currency(value: object) -> str | None:
     """ISO 4217 code for a code, symbol or word the model returned; None if unknown."""
     if value is None:
@@ -122,6 +143,18 @@ class TripConstraints(_Strict):
     @classmethod
     def _clean_list(cls, value: list[str]) -> list[str]:
         return list(dict.fromkeys(v.strip() for v in value if v and v.strip()))[:8]
+
+    # Place names are title-cased here, the one place every source of constraints
+    # (intake, clarification answers, revisions) passes through.
+    @field_validator("origin", "destination")
+    @classmethod
+    def _title_place(cls, value: str | None) -> str | None:
+        return title_place(value)
+
+    @field_validator("places", mode="after")
+    @classmethod
+    def _title_places(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(title_place(v) for v in value if title_place(v)))
 
     @field_validator("duration_days", "travelers")
     @classmethod
@@ -247,10 +280,25 @@ class AgentResult(_Strict):
 # --- budget ----------------------------------------------------------------------
 
 
+BudgetCategory = Literal["transport", "stay", "food", "local", "activities", "other"]
+BUDGET_CATEGORIES: tuple[BudgetCategory, ...] = (
+    "transport",
+    "stay",
+    "food",
+    "local",
+    "activities",
+    "other",
+)
+
+
 class BudgetLine(_Strict):
     """One cost item."""
 
     item: str = Field(description="e.g. Return flights for 2, Hotel 4 nights, Food.")
+    category: BudgetCategory = Field(
+        description="transport: getting there and between cities; stay; food; "
+        "local: taxis and transfers in a city; activities: tickets, tours; other."
+    )
     amount: float | None = Field(description="Total for the whole group, in `currency`.")
     basis: Literal["from_tool", "estimate"] = Field(
         description="from_tool only if a specialist fact states this figure; else estimate."
@@ -365,3 +413,104 @@ class DraftQuestions(_Strict):
     """Clarifying questions for the fields you were asked about."""
 
     questions: list[DraftQuestion]
+
+
+# --- structured itinerary (Step 10) ----------------------------------------------
+# The draft, the final plan, the UI and the PDF are all rendered from this structure
+# by code. Every source_id must name a real specialist fact (F1, F2, ...): the code
+# checks it (see app/graph/nodes/itinerary.py), like the budget's fact IDs.
+
+TravelMode = Literal["flight", "train", "car", "bus", "other"]
+Slot = Literal["morning", "afternoon", "evening", "night"]
+ItemKind = Literal["sight", "food", "stay", "transport", "activity"]
+
+MAX_PLAN_DAYS = 14
+MAX_DAY_ITEMS = 5
+MAX_TIPS = 5
+
+
+class Stop(_Strict):
+    """A city where the traveller sleeps."""
+
+    city: str
+    nights: int = Field(description="Nights spent here.")
+    arrive_day: int = Field(description="Trip day (1-based) of arrival.")
+
+    @field_validator("city")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        return title_place(value) or value
+
+
+class Leg(_Strict):
+    """A journey between two places (including from the starting city)."""
+
+    from_city: str
+    to_city: str
+    mode: TravelMode
+    duration: str | None = Field(description="e.g. '2h 10m', from a fact if one says so.")
+    cost: float | None = Field(description="Cost for the group, only if a fact gives it.")
+    source_id: str | None = Field(description="Fact ID (e.g. F2) for the cost or duration.")
+
+    @field_validator("from_city", "to_city")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        return title_place(value) or value
+
+
+class DayItem(_Strict):
+    """One thing to do in a day."""
+
+    slot: Slot
+    kind: ItemKind
+    title: str = Field(description="At most 12 words; name the place from the facts.")
+    cost: float | None = Field(description="Cost for the group, or null if unknown.")
+    cost_basis: Literal["tool", "estimate"] = Field(
+        description="tool only if a fact states this figure (give its source_id)."
+    )
+    source_id: str | None = Field(description="Fact ID (e.g. F4) this item comes from.")
+
+
+class DayPlan(_Strict):
+    """One day of the trip."""
+
+    day: int
+    date: str | None = Field(description="Always null: dates are filled in from the start date.")
+    city: str
+    title: str = Field(description="At most 8 words.")
+    items: list[DayItem] = Field(description=f"2-{MAX_DAY_ITEMS} items in time order.")
+
+    @field_validator("city")
+    @classmethod
+    def _title(cls, value: str) -> str:
+        return title_place(value) or value
+
+    @field_validator("items")
+    @classmethod
+    def _few_items(cls, value: list[DayItem]) -> list[DayItem]:
+        return value[:MAX_DAY_ITEMS]
+
+
+class ItineraryPlan(_Strict):
+    """The day-by-day trip plan."""
+
+    summary: str = Field(description="At most 60 words.")
+    stops: list[Stop] = Field(description="Overnight stops in order.")
+    legs: list[Leg] = Field(description="Journeys in order, from the starting city if known.")
+    days: list[DayPlan] = Field(description="One entry per trip day.")
+    tips: list[str] = Field(description=f"At most {MAX_TIPS} short practical tips.")
+
+    @field_validator("summary")
+    @classmethod
+    def _short_summary(cls, value: str) -> str:
+        return _clip_words(value, MAX_SUMMARY_WORDS)
+
+    @field_validator("days")
+    @classmethod
+    def _cap_days(cls, value: list[DayPlan]) -> list[DayPlan]:
+        return value[:MAX_PLAN_DAYS]
+
+    @field_validator("tips")
+    @classmethod
+    def _few_tips(cls, value: list[str]) -> list[str]:
+        return [tip.strip() for tip in value if tip.strip()][:MAX_TIPS]

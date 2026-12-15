@@ -84,6 +84,8 @@ class TokenUsageLogger(AsyncCallbackHandler):
         self.run_label = run_label
         self._calls: dict[UUID, tuple[str, int, float]] = {}
         self.totals = {"input_tokens": 0, "output_tokens": 0, "calls": 0}
+        # The same counts per node, for the "Under the hood" view.
+        self.by_node: dict[str, dict[str, int]] = {}
 
     async def on_chat_model_start(
         self,
@@ -110,6 +112,10 @@ class TokenUsageLogger(AsyncCallbackHandler):
         self.totals["input_tokens"] += input_tokens
         self.totals["output_tokens"] += output_tokens
         self.totals["calls"] += 1
+        row = self.by_node.setdefault(node, {"calls": 0, "input_tokens": 0, "output_tokens": 0})
+        row["calls"] += 1
+        row["input_tokens"] += input_tokens
+        row["output_tokens"] += output_tokens
         logger.info(
             "[%s] llm_end   node=%s est_in=%d in=%d out=%d %.1fs",
             self.run_label,

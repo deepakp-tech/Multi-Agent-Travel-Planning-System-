@@ -53,6 +53,10 @@ def _retry_after_seconds(exc: groq.APIStatusError) -> float | None:
 
 
 TOOL_USE_FAILED_RETRIES = 2
+# Groq error codes for a malformed model output (random; a new attempt usually works):
+# tool_use_failed = broken tool-call JSON; json_validate_failed = strict structured output
+# that does not match the schema (seen Step 10: an ItineraryPlan slot outside its enum).
+MALFORMED_OUTPUT_CODES = ("tool_use_failed", "json_validate_failed")
 
 
 class RateLimitGate:
@@ -94,14 +98,16 @@ class RateLimitGate:
                     # long AgentResult facts list); Groq rejects it with 400
                     # tool_use_failed. It is random, so a few immediate retries. Measured
                     # Dec 2026: one retry was not enough under load (Step 7b).
+                    code = provider_error_code(exc)
                     if (
-                        provider_error_code(exc) != "tool_use_failed"
+                        code not in MALFORMED_OUTPUT_CODES
                         or tool_use_retries >= TOOL_USE_FAILED_RETRIES
                     ):
                         raise
                     tool_use_retries += 1
                     logger.warning(
-                        "tool_use_failed on %s: retry %d/%d",
+                        "%s on %s: retry %d/%d",
+                        code,
                         model,
                         tool_use_retries,
                         TOOL_USE_FAILED_RETRIES,
@@ -171,7 +177,10 @@ ROLES = {
     "supervisor": RoleConfig(max_tokens=1000, reasoning_effort="medium"),  # peak ~560
     "clarifier": RoleConfig(max_tokens=1600, reasoning_effort="low"),  # up to 6 questions
     "specialist": RoleConfig(max_tokens=900, reasoning_effort="low"),  # peak ~550
-    "writer": RoleConfig(max_tokens=2200, reasoning_effort="low"),  # itinerary peak ~1,580
+    "writer": RoleConfig(max_tokens=1200, reasoning_effort="low"),  # budget, peak ~660
+    # structured ItineraryPlan (~120 tokens of JSON per day, plus reasoning). Its own role
+    # so the budget call doesn't reserve this much TPM too (Step 10, measured live).
+    "itinerary": RoleConfig(max_tokens=3000, reasoning_effort="low"),
 }
 
 
@@ -180,7 +189,8 @@ class Models:
     guardrail: BaseChatModel  # small, fast classifier
     supervisor: BaseChatModel  # intake extraction + task planning + revisions
     specialist: BaseChatModel  # flight / hotel / weather tool-calling agents, review
-    writer: BaseChatModel  # budget, itinerary, final answer
+    writer: BaseChatModel  # budget
+    itinerary: BaseChatModel  # structured itinerary (same model, larger output cap)
     experiences: BaseChatModel  # experiences agent (a different TPM bucket than specialist)
     clarifier: BaseChatModel  # clarifying questions
 
@@ -192,6 +202,7 @@ class Models:
             supervisor=llm,
             specialist=llm,
             writer=llm,
+            itinerary=llm,
             experiences=llm,
             clarifier=llm,
         )
@@ -222,6 +233,7 @@ def get_models(settings: Settings | None = None) -> Models:
         supervisor=_model(settings.agent_model, "supervisor", settings, gate),
         specialist=_model(settings.specialist_model, "specialist", settings, gate),
         writer=_model(settings.agent_model, "writer", settings, gate),
+        itinerary=_model(settings.agent_model, "itinerary", settings, gate),
         experiences=_model(settings.experiences_model, "specialist", settings, gate),
         clarifier=_model(settings.agent_model, "clarifier", settings, gate),
     )

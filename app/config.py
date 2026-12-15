@@ -41,7 +41,9 @@ class Settings(BaseSettings):
     # Rate-limit handling (see app/llm.py)
     llm_concurrency: int = Field(default=2, ge=1)  # LLM calls in flight, across all runs
     llm_max_retries: int = Field(default=5, ge=0)  # our retries on 429; Groq's own are off
-    llm_max_retry_wait_seconds: float = 20.0  # one longer retry-after fails fast instead
+    # One longer retry-after fails fast instead. 30 s, not 20: at the end of a full run
+    # the 120b bucket often asks for 20-25 s (Step 10, measured live).
+    llm_max_retry_wait_seconds: float = 30.0
     llm_max_total_wait_seconds: float = 45.0  # total 429 waiting per LLM call
 
     # Specialist agents

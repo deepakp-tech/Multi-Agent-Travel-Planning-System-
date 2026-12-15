@@ -1,9 +1,12 @@
-"""Budget and itinerary nodes.
+"""Budget node.
 
-Both read only the compact specialist results (summaries + sourced facts), never raw
+It reads only the compact specialist results (summaries + sourced facts), never raw
 tool output. The budget is structured: the model classifies each figure as
-"from_tool" or "estimate", and the code (not the model) adds up the total and checks
-it against the user's budget.
+"from_tool" or "estimate" and gives it a category; the code (not the model) adds up
+the total and the per-category totals and checks them against the user's budget,
+including by how much the plan is over it.
+
+The itinerary node is in itinerary.py.
 """
 
 import logging
@@ -13,16 +16,14 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from app.graph.nodes.common import (
-    budget_text,
     constraints_text,
     feedback_text,
-    issues_text,
+    money,
     numbered_facts,
-    plan_notes,
     results_text,
 )
 from app.graph.state import TravelState
-from app.schemas import BudgetEstimate
+from app.schemas import BUDGET_CATEGORIES, BudgetEstimate
 
 logger = logging.getLogger(__name__)
 
@@ -33,35 +34,52 @@ the whole trip: transport, accommodation, food, local transport, activities.
   (e.g. F3) in `fact_id`. Scale it (e.g. per night x nights) only with numbers from the
   facts and the constraints.
 - Everything else is basis "estimate", with a realistic amount for the destination.
+- Give every line a category: transport, stay, food, local, activities or other.
 - Use the user's budget currency if one is given. Do not add a total: it is computed.
 - If user feedback is given, follow it (e.g. leave out flights the user skipped).
 - notes: at most 40 words."""
 
-ITINERARY_SYSTEM = """\
-You are an expert travel planner. Write a practical day-by-day itinerary in Markdown.
-- Build the activities from the experiences_agent facts (name the attractions) and match
-  the interests, places and pace in the constraints.
-- Use the specialist facts and the budget lines as given. Never invent prices, flight
-  numbers, hotel names or forecasts; where something is missing say "not available
-  from tools".
-- Keep the budget labels ("from tool" / "estimate") when you mention a figure.
-- Use the budget total and "fits the budget" verdict exactly as given; never recompute
-  them.
-- If there are known gaps, say briefly what is missing. Do not plan anything listed under
-  "Not planned". If no dates are given, do not state calendar dates (use Day 1, Day 2).
-- If user feedback is given, apply it: this draft replaces the previous one.
-- At most 450 words. This is a draft for the user to review."""
 
+def budget_status(total: float | None, constraints: dict, currency: str) -> dict:
+    """The budget check, computed by code: limit, fits, over_by and a one-line verdict.
 
-def _verdict(total: float | None, constraints: dict, currency: str) -> str:
+    `limit` is the whole group's budget (a per-person budget times the travellers);
+    `over_by` is how much the total exceeds it (None when it fits or can't be checked).
+    """
     amount = constraints.get("budget_amount")
+    unknown = {"limit": None, "fits": None, "over_by": None}
     if amount is None or total is None:
-        return "unclear (no budget or no total)"
+        return unknown | {"verdict": "unclear (no budget or no total)"}
     if constraints.get("budget_currency") not in (None, currency):
-        return "unclear (different currency)"
+        return unknown | {"verdict": "unclear (different currency)"}
     per_person = constraints.get("budget_scope") == "per_person"
     limit = amount * (constraints.get("travelers") or 1) if per_person else amount
-    return f"{'yes' if total <= limit else 'no'} (limit {currency} {limit:,.0f})"
+    if total <= limit:
+        verdict = f"yes (limit {money(limit, currency)})"
+        return {"limit": limit, "fits": True, "over_by": None, "verdict": verdict}
+    over_by = total - limit
+    verdict = f"no: over budget by {money(over_by, currency)} (limit {money(limit, currency)})"
+    return {"limit": limit, "fits": False, "over_by": over_by, "verdict": verdict}
+
+
+def totals_by_category(lines: list[dict]) -> list[dict]:
+    """Per-category totals, split into figures from tools and estimates (for the bar)."""
+    rows = []
+    for category in BUDGET_CATEGORIES:
+        tool = sum(
+            line["amount"] or 0
+            for line in lines
+            if line["category"] == category and line["basis"] == "from_tool"
+        )
+        estimate = sum(
+            line["amount"] or 0
+            for line in lines
+            if line["category"] == category and line["basis"] == "estimate"
+        )
+        if tool or estimate:
+            total = tool + estimate
+            rows.append({"category": category, "amount": total, "tool": tool, "estimate": estimate})
+    return rows
 
 
 def verify_budget_sources(estimate: BudgetEstimate, results: dict) -> list[dict]:
@@ -109,10 +127,18 @@ def make_budget_node(llm: BaseChatModel):
         lines = verify_budget_sources(estimate, state.get("results") or {})
         amounts = [line["amount"] for line in lines if line["amount"] is not None]
         total = sum(amounts) if amounts else None
+        status = budget_status(total, state.get("trip_constraints") or {}, estimate.currency)
         budget = estimate.model_dump(mode="json") | {
             "lines": lines,
             "total": total,
-            "verdict": _verdict(total, state.get("trip_constraints") or {}, estimate.currency),
+            "by_category": totals_by_category(lines),
+            # from_tool lines the model wrote, and how many cited no real fact (relabelled)
+            "citation_stats": {
+                "cited": sum(line.basis == "from_tool" for line in estimate.lines),
+                "cleared": sum(line.basis == "from_tool" for line in estimate.lines)
+                - sum(line["basis"] == "from_tool" for line in lines),
+            },
+            **status,
         }
         return {
             "budget": budget,
@@ -120,25 +146,3 @@ def make_budget_node(llm: BaseChatModel):
         }
 
     return budget_agent
-
-
-def make_itinerary_node(llm: BaseChatModel):
-    async def itinerary_agent(state: TravelState):
-        prompt = _with_feedback(
-            f"Request: {state['user_query']}\n\n"
-            f"Trip constraints: {constraints_text(state)}\n\n"
-            f"Specialist results:\n{results_text(state)}\n\n"
-            f"Budget:\n{budget_text(state.get('budget'))}\n\n"
-            f"Known gaps:\n{issues_text(state)}\n\n"
-            f"Not planned:\n{chr(10).join(plan_notes(state)) or 'none'}",
-            state,
-        )
-        response = await llm.ainvoke(
-            [SystemMessage(content=ITINERARY_SYSTEM), HumanMessage(content=prompt)]
-        )
-        return {
-            "itinerary": str(response.content),
-            "messages": [AIMessage(content="Draft itinerary created for human review.")],
-        }
-
-    return itinerary_agent

@@ -58,6 +58,7 @@ class TravelState(TypedDict, total=False):
     request_scope: str  # full_plan | specific_question
     questions: list[dict]  # ClarificationQuestion dicts asked in the one clarification round
     assumptions: list[str]  # values taken from suggestions, shown in the draft and final plan
+    assumed_fields: list[str]  # question fields those assumptions came from (for the UI)
     clarified: bool
 
     # Supervisor
@@ -77,8 +78,10 @@ class TravelState(TypedDict, total=False):
     review_round: int
     review_issues: list[dict[str, str]]
 
-    # Budget (BudgetEstimate + computed total/verdict) and itinerary
+    # Budget (BudgetEstimate + computed total, by_category, limit, fits, over_by, verdict)
     budget: dict[str, Any]
+    # Itinerary: the checked ItineraryPlan (+ warnings) and its code-rendered Markdown
+    itinerary_plan: dict[str, Any]
     itinerary: str
 
     # Human-in-the-loop

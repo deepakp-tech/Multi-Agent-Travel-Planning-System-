@@ -32,6 +32,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.types import interrupt
 from pydantic import BaseModel
 
+from app.graph.nodes.common import money
 from app.graph.nodes.guardrail import MAX_QUERY_CHARS
 from app.graph.state import TravelState
 from app.observability import provider_error_code
@@ -459,7 +460,7 @@ def route_after_clarify(state: TravelState) -> str:
 def display(field: str, value: Any) -> str:
     if field == "budget":
         scope = "per person" if value["scope"] == "per_person" else "total"
-        return f"{value['currency']} {value['amount']:,.0f} {scope}"
+        return f"{money(value['amount'], value['currency'])} {scope}"
     if isinstance(value, list):
         return ", ".join(value)
     return str(value)
@@ -487,9 +488,19 @@ def merge_answers(
     recorded as an assumption. A required field with no suggestion (origin) stays null.
     Returns (constraints, assumptions, errors of rejected answers).
     """
+    merged, assumptions, _, errors = merge_answers_detailed(
+        constraints, questions, answers, use_suggestions
+    )
+    return merged, assumptions, errors
+
+
+def merge_answers_detailed(
+    constraints: dict, questions: list[dict], answers: dict, use_suggestions: bool
+) -> tuple[dict, list[str], list[str], dict]:
+    """merge_answers plus the fields whose value came from a suggestion (for the UI)."""
     values, errors = validate_answers(questions, answers or {})
     merged = dict(constraints or {})
-    assumptions = []
+    assumptions, assumed_fields = [], []
     for raw in questions:
         q = ClarificationQuestion(**raw)
         if q.id in values:
@@ -500,7 +511,9 @@ def merge_answers(
             assumptions.append(
                 f"{label}: {display(q.field, q.suggested_answer)} (suggested, not confirmed)"
             )
-    return TripConstraints.model_validate(merged).model_dump(mode="json"), assumptions, errors
+            assumed_fields.append(q.field)
+    merged = TripConstraints.model_validate(merged).model_dump(mode="json")
+    return merged, assumptions, assumed_fields, errors
 
 
 async def ask_user(state: TravelState):
@@ -508,7 +521,7 @@ async def ask_user(state: TravelState):
     questions = state.get("questions") or []
     answer = interrupt({"type": "clarification", "questions": questions})
     answer = answer if isinstance(answer, dict) else {}
-    constraints, assumptions, errors = merge_answers(
+    constraints, assumptions, assumed_fields, errors = merge_answers_detailed(
         state.get("trip_constraints") or {},
         questions,
         answer.get("answers") or {},
@@ -521,4 +534,9 @@ async def ask_user(state: TravelState):
         len(answer.get("answers") or {}) - len(errors),
         len(assumptions),
     )
-    return {"trip_constraints": constraints, "assumptions": assumptions, "clarified": True}
+    return {
+        "trip_constraints": constraints,
+        "assumptions": assumptions,
+        "assumed_fields": assumed_fields,
+        "clarified": True,
+    }

@@ -21,7 +21,16 @@ from app.graph.state import DROP_RESULT, merge_results
 from app.llm import Models
 from app.mcp.interceptors import ToolResultCache
 from app.schemas import RevisionPlan, TripConstraints
-from tests.fakes import ALL_AGENTS, BUDGET, FULL_GOA, FakeChatModel, fake_settings, intake, plan
+from tests.fakes import (
+    ALL_AGENTS,
+    BUDGET,
+    FULL_GOA,
+    FakeChatModel,
+    fake_settings,
+    intake,
+    itinerary,
+    plan,
+)
 
 GOA = {**TripConstraints.empty().model_dump(), "destination": "Goa", "origin": "Bhubaneswar"}
 ALL = ["flight_agent", "hotel_agent", "weather_agent"]
@@ -376,8 +385,7 @@ def scripted_runner(monkeypatch):
 
 async def test_only_the_failed_specialist_is_redispatched(scripted_runner):
     llm = FakeChatModel(
-        FIRST_PASS | {"BudgetEstimate": [BUDGET]},
-        text=["draft"],
+        FIRST_PASS | {"BudgetEstimate": [BUDGET], "ItineraryPlan": [itinerary()]},
     )
     graph = build_graph(Models.single(llm), {}, InMemorySaver(), fake_settings())
     config = {"configurable": {"thread_id": "redo"}}
@@ -420,8 +428,8 @@ async def test_reject_reruns_only_what_the_feedback_changes_then_approve(scripte
             ],
             "ReviewVerdict": [{"redo": []}],
             "BudgetEstimate": [BUDGET, BUDGET],
+            "ItineraryPlan": [itinerary("draft 1"), itinerary("draft 2")],
         },
-        text=["draft 1", "draft 2", "final plan"],
     )
     graph = build_graph(Models.single(llm), {}, InMemorySaver(), fake_settings())
     config = {"configurable": {"thread_id": "rev"}}
@@ -445,20 +453,22 @@ async def test_reject_reruns_only_what_the_feedback_changes_then_approve(scripte
     assert scripted_runner == [("hotel_agent", "Cheaper hotels.")]
     state = (await graph.aget_state(config)).values
     assert set(state["results"]) == {"hotel_agent", "weather_agent", "experiences_agent"}
-    assert state["revision"] == 1 and state["itinerary"] == "draft 2"
+    assert state["revision"] == 1 and state["itinerary_plan"]["summary"] == "draft 2"
     assert state["agents_run"] == ["hotel_agent"]
 
+    calls_before_final = len(llm.calls)
     result = await graph.ainvoke(Command(resume={"approved": True}), config)
     assert result["final_response"].startswith("**Planning for:** Goa")
-    assert result["final_response"].endswith("final plan")
+    # The final plan is the approved draft, rendered by code: no LLM call.
+    assert "## Trip summary\n\ndraft 2" in result["final_response"]
+    assert len(llm.calls) == calls_before_final
     body = _serialize_result(result, "rev")
     assert body["revision"] == 1 and body["requires_approval"] is False
 
 
 async def test_revision_limit_ends_with_the_last_draft_and_a_note(scripted_runner):
     llm = FakeChatModel(
-        FIRST_PASS | {"BudgetEstimate": [BUDGET]},
-        text=["draft 1", "final plan"],
+        FIRST_PASS | {"BudgetEstimate": [BUDGET], "ItineraryPlan": [itinerary("draft 1")]},
     )
     graph = build_graph(Models.single(llm), {}, InMemorySaver(), fake_settings(max_revisions=0))
     config = {"configurable": {"thread_id": "limit"}}
@@ -466,6 +476,6 @@ async def test_revision_limit_ends_with_the_last_draft_and_a_note(scripted_runne
     result = await graph.ainvoke(
         Command(resume={"approved": False, "feedback": "add a spa day"}), config
     )
-    assert "---\n\nfinal plan" in result["final_response"]
+    assert "---\n\n## Trip summary\n\ndraft 1" in result["final_response"]
     assert "revision limit (0) was reached" in result["final_response"]
     assert "add a spa day" in result["final_response"]

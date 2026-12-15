@@ -13,12 +13,22 @@ from app.schemas import (
     DraftQuestions,
     GuardrailDecision,
     IntakeResult,
+    ItineraryPlan,
     ReviewVerdict,
     RevisionPlan,
     SupervisorPlan,
     TripConstraints,
 )
-from tests.fakes import ALL_AGENTS, BUDGET, FULL_GOA, FakeChatModel, fake_settings, intake, plan
+from tests.fakes import (
+    ALL_AGENTS,
+    BUDGET,
+    FULL_GOA,
+    FakeChatModel,
+    fake_settings,
+    intake,
+    itinerary,
+    plan,
+)
 
 GOA = "5 days in Goa from Bhubaneswar under ₹40,000 for 2 people"
 TRAVEL = {"category": "travel", "reason": "Trip planning request."}
@@ -95,6 +105,7 @@ def _assert_strict(node: dict, path: str = "$") -> None:
         ReviewVerdict,
         RevisionPlan,
         BudgetEstimate,
+        ItineraryPlan,
     ],
 )
 def test_schemas_are_valid_for_groq_strict_mode(schema):
@@ -138,8 +149,8 @@ async def test_guardrail_retries_malformed_output_once():
             "IntakeResult": [intake()],
             "SupervisorPlan": [plan([])],
             "BudgetEstimate": [BUDGET],
+            "ItineraryPlan": [itinerary()],
         },
-        text=["itinerary"],
     )
     _, state = await run(llm, GOA)
     assert llm.calls[:2] == ["GuardrailDecision", "GuardrailDecision"]
@@ -171,8 +182,8 @@ async def test_allowed_request_runs_selected_specialists_then_pauses_for_approva
             "IntakeResult": [intake(budget_currency="₹")],
             "SupervisorPlan": [plan()],
             "BudgetEstimate": [BUDGET],
+            "ItineraryPlan": [itinerary("draft itinerary")],
         },
-        text=["draft itinerary"],
     )
     nodes, state = await run(llm, GOA)
     assert nodes == [
@@ -191,7 +202,8 @@ async def test_allowed_request_runs_selected_specialists_then_pauses_for_approva
     assert constraints["budget_currency"] == "INR"
     assert constraints["budget_scope"] == "total"
     assert constraints["travelers"] == 2
-    assert state["itinerary"] == "draft itinerary"
+    assert state["itinerary_plan"]["summary"] == "draft itinerary"
+    assert state["itinerary"].startswith("## Trip summary\n\ndraft itinerary")
     # No MCP tools in tests: every specialist fails permanently, so review notes it
     # instead of re-dispatching (and makes no LLM call).
     assert [i["agent"] for i in state["review_issues"]] == ALL_AGENTS
@@ -204,8 +216,8 @@ async def test_unselected_specialists_are_skipped():
             "IntakeResult": [intake(scope="specific_question")],
             "SupervisorPlan": [plan(["weather_agent"])],
             "BudgetEstimate": [BUDGET],
+            "ItineraryPlan": [itinerary("draft itinerary")],
         },
-        text=["draft itinerary"],
     )
     nodes, state = await run(llm, "What should I pack for Goa?")
     assert nodes[:7] == [

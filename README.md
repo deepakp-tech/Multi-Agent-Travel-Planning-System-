@@ -10,12 +10,14 @@ Based on the open-source demo
 
 ## Setup
 
-Requires Python 3.11 and [uv](https://docs.astral.sh/uv/) (`uvx` also launches the aviationstack MCP server).
+Requires Python 3.11, [uv](https://docs.astral.sh/uv/) (`uvx` also launches the aviationstack MCP
+server) and Node.js 22+ for the web app.
 
 ```bash
 uv venv --python 3.11 .venv
 uv pip install --python .venv/bin/python -r requirements-dev.txt
 cp .env.example .env   # then fill in your keys
+cd frontend && npm install && npm run build   # web app -> frontend/dist (served by FastAPI)
 ```
 
 | Variable | Required | Used for |
@@ -37,11 +39,24 @@ cp .env.example .env   # then fill in your keys
 ## Run
 
 ```bash
-.venv/bin/uvicorn app.main:app --reload       # http://127.0.0.1:8000
+.venv/bin/uvicorn app.main:app --reload       # http://127.0.0.1:8000 (API + built web app)
 curl localhost:8000/health                    # storage: postgres|memory, MCP tool counts
 ```
 
-With Docker:
+Frontend development (hot reload): run the API as above, then
+
+```bash
+cd frontend && npm run dev                    # http://localhost:5173, proxies /api to :8000
+SAHAYATRI_API=http://127.0.0.1:8001 npm run dev   # if the API runs on another port
+```
+
+| Endpoint | |
+|---|---|
+| `POST /api/travel` · `POST /api/travel/resume` | JSON: start a plan / answer the pending interrupt (clarification or approval) |
+| `POST /api/travel/stream` · `POST /api/travel/resume/stream` | Same, as Server-Sent Events: node and specialist progress, review re-dispatches, pauses, then a `result` event |
+| `GET /api/graph` | The compiled graph as Mermaid source |
+
+With Docker (not yet updated for the React app: the image still expects the old templates/static folders):
 
 ```bash
 docker build -t sahayatri .
@@ -54,8 +69,8 @@ docker run --rm -p 8000:8000 --env-file .env sahayatri
 guardrail -> intake -> clarify -> ask_user (interrupt: questions with suggested answers)
   -> supervisor --Send--> specialist (flight | hotel | weather | experiences, parallel) -> review
 review --Send--> specialist   (redo failed / off-target results, MAX_REVIEW_ROUNDS)
-review -> budget -> itinerary -> human_approval (interrupt)
-human_approval -> final                       (approved, or MAX_REVISIONS reached)
+review -> budget -> itinerary (structured ItineraryPlan, checked by code) -> human_approval (interrupt)
+human_approval -> final                       (approved, or MAX_REVISIONS reached; rendered by code)
 human_approval -> supervisor (revision mode)  (re-runs only what the feedback changes)
 guardrail -> blocked                          (off-topic, harmful, prompt injection)
 ```
@@ -65,7 +80,15 @@ guardrail -> blocked                          (off-topic, harmful, prompt inject
 ```bash
 .venv/bin/pytest -q
 .venv/bin/ruff check . && .venv/bin/ruff format --check .
+cd frontend && npm test && npm run lint       # Vitest + React Testing Library; ESLint + tsc
 ```
+
+| npm script (in `frontend/`) | |
+|---|---|
+| `npm run dev` | Vite dev server with `/api` proxy |
+| `npm run build` | Type-check, then build to `frontend/dist` |
+| `npm test` | Vitest (jsdom) |
+| `npm run lint` | ESLint + `tsc --noEmit` |
 
 ## Layout
 
@@ -74,14 +97,18 @@ app/
   main.py              FastAPI app
   config.py            settings (pydantic-settings)
   llm.py               chat models per role + rate-limit gate (semaphore, retry-after retries)
-  schemas.py           Pydantic contracts for LLM output (guardrail, plan, AgentResult, budget)
+  schemas.py           Pydantic contracts for LLM output (guardrail, plan, AgentResult, budget, ItineraryPlan)
+  render.py            Markdown for the draft / final plan, rendered from the ItineraryPlan
   checkpointer.py      LangGraph checkpointer (Postgres pool, or in-memory fallback)
   observability.py     logging + per-node LLM token logging
-  api/routes.py        HTTP endpoints
+  api/routes.py        HTTP endpoints (JSON + SSE)
+  api/events.py        graph progress events from LangGraph's "tasks" stream mode
   graph/               state, builder, nodes/ (see the graph below)
   mcp/client.py        one persistent MCP session per server, opened at startup
   mcp/interceptors.py  tool-result cache (TTL) + size cap for every MCP tool result
   mcp/servers/         custom weather MCP server (WeatherAPI.com)
-templates/, static/    web UI
+frontend/              React + Vite + TypeScript web app (CSS modules, lucide-react, self-hosted fonts)
+  src/hooks/useTravelStream.ts   useReducer + fetch/ReadableStream reader for the SSE endpoints
+  src/components/      Hero, TripCard, Clarify, Crew, Results, Approval, UnderTheHood
 tests/
 ```

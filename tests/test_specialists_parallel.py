@@ -33,7 +33,15 @@ from app.llm import (
 )
 from app.mcp.interceptors import ResultSizeCap, cap_text
 from app.schemas import AgentResult, BudgetEstimate
-from tests.fakes import ALL_AGENTS, BUDGET, FakeChatModel, fake_settings, intake, plan
+from tests.fakes import (
+    ALL_AGENTS,
+    BUDGET,
+    FakeChatModel,
+    fake_settings,
+    intake,
+    itinerary,
+    plan,
+)
 
 CONSTRAINTS = {"destination": "Goa", "origin": "Bhubaneswar"}
 
@@ -97,8 +105,8 @@ async def test_specialists_run_concurrently_and_all_results_are_merged(monkeypat
             "IntakeResult": [intake()],
             "SupervisorPlan": [plan()],
             "BudgetEstimate": [BUDGET],
+            "ItineraryPlan": [itinerary()],
         },
-        text=["draft"],
     )
     settings = fake_settings(review_llm_enabled=False)
     graph = build_graph(Models.single(llm), {}, InMemorySaver(), settings)
@@ -256,11 +264,10 @@ async def test_gate_fails_fast_when_retry_after_is_too_long():
     assert time.perf_counter() - started < 1
 
 
-async def test_gate_retries_tool_use_failed_a_bounded_number_of_times():
+@pytest.mark.parametrize("code", ["tool_use_failed", "json_validate_failed"])
+async def test_gate_retries_malformed_output_a_bounded_number_of_times(code):
     response = httpx.Response(400, request=httpx.Request("POST", "https://api.groq.com"))
-    bad = groq.BadRequestError(
-        "error", response=response, body={"error": {"code": "tool_use_failed"}}
-    )
+    bad = groq.BadRequestError("error", response=response, body={"error": {"code": code}})
     calls = []
 
     async def flaky():
@@ -346,8 +353,9 @@ class FailingGraph:
     def __init__(self, exc):
         self.exc = exc
 
-    async def ainvoke(self, *_args, **_kwargs):
+    async def astream(self, *_args, **_kwargs):
         raise self.exc
+        yield  # an async generator, like the real astream
 
 
 def _client(exc) -> TestClient:

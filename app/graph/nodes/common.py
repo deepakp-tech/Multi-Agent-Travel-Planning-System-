@@ -72,8 +72,28 @@ def results_text(state) -> str:
     return "\n\n".join(blocks) or "No specialist results."
 
 
-def _money(amount: float | None, currency: str) -> str:
-    return "not available" if amount is None else f"{currency} {amount:,.0f}"
+CURRENCY_SYMBOLS = {"INR": "₹", "USD": "$", "EUR": "€", "GBP": "£"}
+
+
+def _indian_grouping(amount: float) -> str:
+    """1,00,000 style (lakh, crore), as the UI shows rupees."""
+    digits = f"{abs(amount):.0f}"
+    head, tail = digits[:-3], digits[-3:]
+    groups = []
+    while len(head) > 2:
+        head, groups = head[:-2], [head[-2:], *groups]
+    number = ",".join([g for g in [head, *groups] if g] + [tail])
+    return f"-{number}" if amount < 0 else number
+
+
+def money(amount: float | None, currency: str | None) -> str:
+    """₹1,00,000 for INR (Indian grouping); $, €, £ symbols; "THB 1,200" for other codes."""
+    if amount is None:
+        return "not available"
+    if currency == "INR":
+        return f"₹{_indian_grouping(round(amount))}"
+    symbol = CURRENCY_SYMBOLS.get(currency or "")
+    return f"{symbol}{amount:,.0f}" if symbol else f"{currency or ''} {amount:,.0f}".strip()
 
 
 def budget_text(budget: dict | None) -> str:
@@ -85,10 +105,12 @@ def budget_text(budget: dict | None) -> str:
     for line in budget.get("lines", []):
         label = "from tool" if line["basis"] == "from_tool" else "estimate"
         source = f", {line['source']}" if line.get("source") else ""
-        lines.append(f"- {line['item']}: {_money(line['amount'], currency)} ({label}{source})")
-    lines.append(f"Total: {_money(budget.get('total'), currency)} (computed from the lines above)")
+        lines.append(f"- {line['item']}: {money(line['amount'], currency)} ({label}{source})")
+    lines.append(f"Total: {money(budget.get('total'), currency)} (computed from the lines above)")
     if budget.get("verdict"):
         lines.append(f"Fits the budget: {budget['verdict']}")
+    if budget.get("over_by"):
+        lines.append(f"Over budget by {money(budget['over_by'], currency)}")
     if budget.get("notes"):
         lines.append(f"Notes: {budget['notes']}")
     return "\n".join(lines)
@@ -156,7 +178,7 @@ def planning_for(constraints: dict, full_plan: bool = True) -> str:
         parts.append("dates not provided")
     if c.get("budget_amount"):
         scope = "per person" if c.get("budget_scope") == "per_person" else "total"
-        parts.append(f"budget {c.get('budget_currency') or ''} {c['budget_amount']:,.0f} {scope}")
+        parts.append(f"budget {money(c['budget_amount'], c.get('budget_currency'))} {scope}")
     else:
         parts.append("budget not provided")
     if c.get("places"):
@@ -170,16 +192,33 @@ def planning_for(constraints: dict, full_plan: bool = True) -> str:
     return "**Planning for:** " + " · ".join(parts)
 
 
+def budget_warning(budget: dict | None) -> str | None:
+    """ "Over budget by ₹X" line (code-written), or None when the plan fits or can't be checked."""
+    if not budget or not budget.get("over_by"):
+        return None
+    currency = budget.get("currency")
+    return (
+        f"**Over budget by {money(budget['over_by'], currency)}**: the estimate is "
+        f"{money(budget.get('total'), currency)} against a budget of "
+        f"{money(budget.get('limit'), currency)}."
+    )
+
+
 def plan_header(state) -> str:
-    """Code-written header for every draft and final plan: the constraints actually used,
-    the assumptions taken from suggestions, and what could not be planned."""
+    """Code-written header for every draft and final plan, as separate blocks: the
+    constraints actually used, an over-budget warning, the assumptions taken from
+    suggestions, and what could not be planned."""
     full_plan = state.get("request_scope", "full_plan") == "full_plan"
-    lines = [planning_for(state.get("trip_constraints") or {}, full_plan)]
+    blocks = [planning_for(state.get("trip_constraints") or {}, full_plan)]
+    warning = budget_warning(state.get("budget"))
+    if warning:
+        blocks.append(f"> {warning}")
     if state.get("assumptions"):
-        lines.append("**Assumptions** (from suggestions; tell me if any are wrong):")
-        lines += [f"- {a}" for a in state["assumptions"]]
+        blocks.append(
+            "**Assumptions** (suggested, not confirmed; tell me if any are wrong):\n"
+            + "\n".join(f"- {a}" for a in state["assumptions"])
+        )
     notes = plan_notes(state)
     if notes:
-        lines.append("**Not planned:**")
-        lines += [f"- {n}" for n in notes]
-    return "\n".join(lines) + "\n\n---\n\n"
+        blocks.append("**Not planned:**\n" + "\n".join(f"- {n}" for n in notes))
+    return "\n\n".join(blocks) + "\n\n---\n\n"

@@ -5,7 +5,7 @@ START -> guardrail -> intake -> clarify -> ask_user (interrupt "clarification") 
 supervisor --Send--> specialist (parallel) -> review
 review --Send--> specialist (redo, max_review_rounds)  |  review -> budget
 budget -> itinerary -> human_approval (interrupt)
-human_approval -> final -> END              (approved, or max_revisions reached)
+human_approval -> final -> END   (approved, or max_revisions reached; no LLM call)
 human_approval -> supervisor (revision mode, re-runs only what the feedback changes;
                   no second clarification round)
 guardrail (not allowed) -> blocked -> END
@@ -28,7 +28,8 @@ from app.graph.nodes.clarify import ask_user, make_clarify_node, route_after_cla
 from app.graph.nodes.common import logged_node
 from app.graph.nodes.guardrail import make_guardrail_node
 from app.graph.nodes.intake import make_intake_node
-from app.graph.nodes.planning import make_budget_node, make_itinerary_node
+from app.graph.nodes.itinerary import make_itinerary_node
+from app.graph.nodes.planning import make_budget_node
 from app.graph.nodes.review import make_review_node
 from app.graph.nodes.specialists import make_specialist_runner
 from app.graph.nodes.supervisor import make_supervisor_node
@@ -99,9 +100,9 @@ def build_graph(
         "specialist": make_specialist_node(run_specialist),
         "review": make_review_node(models.specialist, settings),
         "budget_agent": make_budget_node(models.writer),
-        "itinerary_agent": make_itinerary_node(models.writer),
+        "itinerary_agent": make_itinerary_node(models.itinerary),
         "human_approval": make_approval_node(settings.max_revisions),
-        "final_agent": make_final_node(models.writer, settings.max_revisions),
+        "final_agent": make_final_node(settings.max_revisions),
     }
     options = {
         # The node's input is the Send payload, not the graph state.

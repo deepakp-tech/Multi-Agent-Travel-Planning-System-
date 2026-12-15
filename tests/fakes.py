@@ -62,11 +62,52 @@ def fake_settings(**overrides):
 BUDGET = {
     "currency": "INR",
     "lines": [
-        {"item": "Flights for 2", "amount": 18000, "basis": "estimate", "fact_id": None},
-        {"item": "Hotel 4 nights", "amount": 12000, "basis": "from_tool", "fact_id": "F1"},
+        {
+            "item": "Flights for 2",
+            "category": "transport",
+            "amount": 18000,
+            "basis": "estimate",
+            "fact_id": None,
+        },
+        {
+            "item": "Hotel 4 nights",
+            "category": "stay",
+            "amount": 12000,
+            "basis": "from_tool",
+            "fact_id": "F1",
+        },
     ],
     "notes": "Book early.",
 }
+
+
+def itinerary(summary: str = "draft", days: int = 2, city: str = "Goa", **overrides) -> dict:
+    """An ItineraryPlan answer for FakeChatModel."""
+    return {
+        "summary": summary,
+        "stops": [{"city": city, "nights": max(days - 1, 0), "arrive_day": 1}],
+        "legs": [],
+        "days": [
+            {
+                "day": n,
+                "date": None,
+                "city": city,
+                "title": f"Day {n} in {city}",
+                "items": [
+                    {
+                        "slot": "morning",
+                        "kind": "sight",
+                        "title": f"Beach walk {n}",
+                        "cost": 0,
+                        "cost_basis": "estimate",
+                        "source_id": None,
+                    }
+                ],
+            }
+            for n in range(1, days + 1)
+        ],
+        "tips": [],
+    } | overrides
 
 
 # A request where everything is known: clarification asks nothing.
