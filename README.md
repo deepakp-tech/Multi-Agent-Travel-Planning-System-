@@ -378,8 +378,4 @@ docs/                    architecture.md, evaluation.md, assets/
 - Token reduction: the experiences agent uses about 31% of a full plan's tokens (smoke run, 3 full plans).
 - Code check that hotel nights in the budget match the nights in the itinerary.
 - Resume a run that failed mid-way from its last checkpoint.
-- TravelPlanner benchmark comparison.
 
-## 📄 License
-
-MIT, see [LICENSE](LICENSE). Some files contain portions under the Apache License 2.0; see [NOTICE](NOTICE).
