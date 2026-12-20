@@ -1,0 +1,159 @@
+.card {
+  position: relative;
+  z-index: 2;
+  background: var(--surface);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-raised);
+  padding: 22px 26px;
+  margin-top: -84px;
+}
+
+.head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.heading {
+  font-size: 0.85rem;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--peacock);
+  font-family: var(--font-body);
+  font-weight: 700;
+}
+
+.query {
+  margin: 6px 0 0;
+  font: 600 1.2rem/1.35 var(--font-display);
+  color: var(--peacock-deep);
+}
+
+.chips {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--surface-tint);
+  color: var(--peacock-deep);
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font-weight: 500;
+  font-size: 0.95rem;
+}
+
+.assumed {
+  background: var(--assume-bg);
+  color: var(--assume-text);
+  border: 1.5px dashed var(--assume-border);
+}
+
+.marker,
+.hintMark {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--assume-text);
+  color: var(--assume-bg);
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+
+.hint {
+  margin: 12px 0 0;
+  font-size: 0.9rem;
+  color: var(--assume-text);
+  background: var(--assume-bg);
+  border-radius: var(--radius-s);
+  padding: 8px 12px;
+}
+
+.hintMark {
+  vertical-align: -3px;
+}
+
+.notPlanned {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 0.92rem;
+}
+
+/* passport stamp */
+.stamp {
+  margin: 0;
+  flex-shrink: 0;
+  display: grid;
+  justify-items: center;
+  gap: 1px;
+  padding: 8px 16px;
+  border: 3px double currentColor;
+  border-radius: 12px;
+  transform: rotate(-6deg);
+  text-transform: uppercase;
+  font-family: var(--font-display);
+  line-height: 1.1;
+}
+
+.stampTop {
+  font-size: 0.72rem;
+  letter-spacing: 0.14em;
+  font-weight: 700;
+}
+
+.stampBig {
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.stampSmall {
+  font-size: 0.7rem;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+  text-transform: none;
+}
+
+.stampOver {
+  color: var(--over-text);
+  background: var(--over-bg);
+  border-color: var(--over-border);
+}
+
+.stampOk {
+  color: var(--leaf-text);
+  background: var(--leaf-tint);
+}
+
+.stampNeutral {
+  color: var(--peacock);
+  background: var(--surface-tint);
+}
+
+@media (max-width: 640px) {
+  .card {
+    padding: 18px;
+    margin-top: -64px;
+  }
+
+  .head {
+    flex-direction: column;
+  }
+
+  .stamp {
+    align-self: flex-end;
+    margin-top: -6px;
+  }
+}

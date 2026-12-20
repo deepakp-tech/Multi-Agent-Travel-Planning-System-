@@ -1,0 +1,21 @@
+Sahayatri
+Copyright (c) 2026 Deepak
+
+Sahayatri's own code is licensed under the MIT License (see LICENSE).
+
+This project began as a modified copy of the following work, licensed under the
+Apache License, Version 2.0:
+
+  Multi-Agent-System-using-LangGraph-MCP-Supervisor-Guardrails-HITL
+  https://github.com/entbappy/Multi-Agent-System-using-LangGraph-MCP-Supervisor-Guardrails-HITL
+
+The original work was imported in December 2026 and has since been substantially
+rewritten. Small portions derived from it remain, mainly in:
+
+  app/api/routes.py                  (request models, interrupt payload handling)
+  app/mcp/servers/weather_server.py  (FastMCP server skeleton)
+  app/graph/state.py, app/graph/builder.py, app/graph/nodes/  (some state keys and node names)
+
+Those portions remain under the Apache License, Version 2.0, a copy of which is in
+LICENSES/Apache-2.0.txt. All files listed above have been modified from the original.
+The original work did not include a NOTICE file.

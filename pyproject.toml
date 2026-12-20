@@ -1,0 +1,23 @@
+[project]
+name = "sahayatri"
+version = "0.1.0"
+description = "Sahayatri: your multi-agent travel companion (LangGraph, MCP, FastAPI)"
+requires-python = ">=3.11,<3.12"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "SIM", "RUF"]
+ignore = ["RUF001"]  # allow the ₹ sign and other non-ASCII text in strings
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

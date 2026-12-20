@@ -1,0 +1,8 @@
+#!/bin/sh
+# Blocks a commit that stages .env or adds a line with an API-key pattern or a value
+# configured in .env. Enable once per clone: `make hooks` (git config core.hooksPath .githooks).
+# Findings name the file, line and kind of secret, never the value.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+PY=.venv/bin/python
+[ -x "$PY" ] || PY=python3
+exec "$PY" -m tools.secret_scan --staged

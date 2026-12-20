@@ -1,0 +1,208 @@
+.hero {
+  position: relative;
+  background: linear-gradient(180deg, var(--peacock-deep) 0%, var(--peacock) 70%);
+  color: #fff;
+  padding: 16px 20px 0;
+  overflow: hidden;
+}
+
+.topbar {
+  max-width: var(--content);
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.brandName {
+  font: 700 1.15rem/1 var(--font-display);
+  letter-spacing: 0.01em;
+}
+
+.hoodButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgb(255 255 255 / 0.08);
+  border: 1px solid rgb(255 255 255 / 0.55);
+  color: #fff;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 0.9rem;
+  font-weight: 500;
+}
+
+.hoodButton:hover {
+  background: rgb(255 255 255 / 0.16);
+}
+
+.inner {
+  position: relative;
+  z-index: 1;
+  max-width: 780px;
+  margin: 0 auto;
+  padding: 36px 0 150px;
+  text-align: center;
+}
+
+.compact .inner {
+  padding: 18px 0 130px;
+}
+
+.title {
+  color: #fff;
+  font-weight: 800;
+  font-size: clamp(2.6rem, 7vw, 4.4rem);
+  letter-spacing: -0.02em;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0 18px;
+}
+
+.compact .title {
+  font-size: clamp(2rem, 5vw, 2.8rem);
+}
+
+/* marigold on the hero is 5.72:1 on deep peacock, 4.01:1 on peacock: large text only */
+.deva {
+  font-family: var(--font-deva);
+  font-weight: 400;
+  color: var(--marigold);
+  font-size: 0.62em;
+  letter-spacing: 0;
+}
+
+.tagline {
+  margin: 8px 0 26px;
+  font-size: 1.15rem;
+  color: #e6f0f1;
+}
+
+.search {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  background: #fff;
+  border-radius: 20px;
+  padding: 8px 8px 8px 18px;
+  box-shadow: var(--shadow-raised);
+  text-align: left;
+}
+
+.search:focus-within {
+  box-shadow: var(--shadow-raised), 0 0 0 3px var(--marigold);
+}
+
+.search textarea {
+  flex: 1;
+  border: 0;
+  resize: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 1.05rem;
+  line-height: 1.45;
+  padding: 10px 0;
+  max-height: 180px;
+  min-height: 46px;
+}
+
+.search textarea::placeholder {
+  color: var(--muted);
+}
+
+.search textarea:focus-visible {
+  box-shadow: none;
+}
+
+.go {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  background: var(--marigold);
+  color: var(--on-marigold);
+  border: 1px solid var(--marigold-edge);
+  border-radius: 14px;
+  padding: 12px 18px;
+  font-weight: 700;
+}
+
+.go:hover:not(:disabled) {
+  background: #f5b257;
+}
+
+.go:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+.examples {
+  list-style: none;
+  margin: 18px 0 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.examples button {
+  background: rgb(11 60 70 / 0.35);
+  color: #fff;
+  border: 1px solid rgb(255 255 255 / 0.6);
+  border-radius: 999px;
+  padding: 7px 14px;
+  font-size: 0.92rem;
+}
+
+.examples button:hover {
+  background: rgb(11 60 70 / 0.6);
+  border-color: var(--marigold);
+}
+
+.scene {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 220px;
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .inner {
+    padding: 22px 0 120px;
+  }
+
+  .search {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 8px;
+  }
+
+  .search textarea {
+    padding: 8px 10px;
+  }
+
+  .go {
+    justify-content: center;
+  }
+
+  .scene {
+    height: 150px;
+  }
+
+  .hoodButton span {
+    display: none;
+  }
+}

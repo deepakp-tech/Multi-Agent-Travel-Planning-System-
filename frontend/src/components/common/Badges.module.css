@@ -1,0 +1,97 @@
+.cost {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* solid = from tool */
+.tool {
+  background: var(--leaf-text);
+  color: #fff;
+}
+
+/* hatched = estimate: dashed outline + stripes */
+.estimate {
+  color: var(--peacock-deep);
+  border: 1.5px dashed var(--control-border);
+  background: repeating-linear-gradient(135deg, #e3efee 0 5px, #ffffff 5px 10px);
+}
+
+.unknown {
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+
+.tag {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  border-radius: 6px;
+  padding: 2px 6px;
+}
+
+.tagTool {
+  background: var(--leaf-tint);
+  color: var(--leaf-text);
+}
+
+.tagEstimate {
+  background: var(--surface-tint);
+  color: var(--peacock);
+  border: 1px dashed var(--control-border);
+}
+
+.source {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--peacock);
+  background: #fff;
+  color: var(--peacock);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.source:hover {
+  background: var(--peacock);
+  color: #fff;
+}
+
+.badge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0;
+  border-radius: var(--radius-m);
+  padding: 12px 16px;
+}
+
+.badge span {
+  font-size: 0.92rem;
+}
+
+.over {
+  background: var(--over-bg);
+  color: var(--over-text);
+  border: 1.5px solid var(--over-border);
+}
+
+.within {
+  background: var(--leaf-tint);
+  color: var(--leaf-text);
+}
+
+.neutral {
+  background: var(--surface-tint);
+  color: var(--peacock-deep);
+}

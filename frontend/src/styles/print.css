@@ -1,0 +1,38 @@
+/* "Download PDF" prints the plan: hero, forms, crew panel, approval bar and drawer are
+   hidden; every results tab is shown, so the PDF has the route strip and day cards. */
+@media print {
+  @page {
+    margin: 14mm 12mm;
+  }
+
+  body {
+    background: #fff;
+    font-size: 11pt;
+  }
+
+  [data-print="hide"] {
+    display: none !important;
+  }
+
+  [role="tabpanel"][hidden] {
+    display: block !important;
+  }
+
+  [role="tablist"] {
+    display: none !important;
+  }
+
+  [data-print="block"] {
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+
+  [data-print="page"] {
+    break-before: page;
+  }
+
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+}

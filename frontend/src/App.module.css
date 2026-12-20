@@ -1,0 +1,128 @@
+.main {
+  max-width: var(--content);
+  margin: 0 auto;
+  padding: 0 20px 40px;
+  display: grid;
+  gap: 18px;
+}
+
+.how {
+  position: relative;
+  z-index: 2;
+  margin-top: -76px;
+  background: var(--surface);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-raised);
+  padding: 20px 24px;
+}
+
+.how ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.how li {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.how li > span:last-child {
+  display: grid;
+  gap: 2px;
+}
+
+.how strong {
+  color: var(--peacock-deep);
+  font-family: var(--font-display);
+}
+
+.how li span span {
+  color: var(--muted);
+  font-size: 0.93rem;
+}
+
+.howIcon {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: var(--marigold);
+  color: var(--on-marigold);
+}
+
+.error {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  background: var(--over-bg);
+  color: var(--over-text);
+  border: 1.5px solid var(--over-border);
+  border-radius: var(--radius-m);
+  padding: 14px 16px;
+}
+
+.error p {
+  margin: 0;
+}
+
+.error > div {
+  flex: 1;
+}
+
+.requestId {
+  font-size: 0.85rem;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.error button {
+  min-height: 40px;
+  border-radius: 10px;
+  border: 1.5px solid var(--over-border);
+  background: #fff;
+  color: var(--over-text);
+  font-weight: 700;
+  padding: 0 14px;
+}
+
+.blocked {
+  display: flex;
+  gap: 14px;
+  background: var(--surface);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-card);
+  padding: 22px;
+  color: var(--peacock);
+}
+
+.blocked h2 {
+  font-size: 1.25rem;
+}
+
+.blocked p {
+  margin: 6px 0 0;
+  color: var(--text);
+}
+
+.footer {
+  color: var(--muted);
+  font-size: 0.85rem;
+  text-align: center;
+  padding: 6px 0 0;
+}
+
+@media (max-width: 720px) {
+  .how ol {
+    grid-template-columns: 1fr;
+  }
+
+  .main {
+    padding: 0 14px 32px;
+  }
+}

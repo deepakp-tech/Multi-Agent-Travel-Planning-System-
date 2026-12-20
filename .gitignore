@@ -231,3 +231,18 @@ __pycache__/
 __pycache__/
 .env.*
 !.env.example
+
+# Frontend (Step 10)
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Eval harness: per-run records, calibration sheets and recorded tool cassettes
+# (pinned, hand-written cassettes in evals/cassettes/pinned/ stay tracked)
+evals/runs/
+evals/calibration/
+evals/cassettes/*.json
+
+# Local notes, not committed
+CLAUDE.md
+PROJECT_GUIDE.md

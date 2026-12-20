@@ -15,3 +15,9 @@ venv.bak/
 
 # Python cache
 __pycache__
+# Dev / CI files
+tests
+.github
+.ruff_cache
+.pytest_cache
+CLAUDE.md

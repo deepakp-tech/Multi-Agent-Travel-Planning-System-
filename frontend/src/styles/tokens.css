@@ -1,0 +1,50 @@
+/* "Peacock & Marigold" light theme. Every text/background pair used is WCAG AA
+   (contrast ratios in the comments, checked with the WCAG 2.x formula). */
+:root {
+  --page: #eef4f3;
+  --surface: #ffffff;
+  --surface-tint: #e3efee; /* peacock tint for quiet panels */
+  --border: #dce7e6; /* decorative dividers only */
+  --control-border: #7c9196; /* inputs and chips: 3.31:1 on white (1.4.11 needs 3:1) */
+  --text: #13262b; /* 15.67 on white, 14.08 on page */
+  --muted: #4e6268; /* 6.42 on white, 5.77 on page */
+
+  --peacock: #0b5563; /* white text 8.42; as text on white 8.42 */
+  --peacock-deep: #0b3c46; /* white text 12.01 */
+  --marigold: #f2a23a; /* deep-peacock text 5.72; ink text 7.47 */
+  --marigold-edge: #b3741c; /* button outline on white 3.87 */
+  --on-marigold: #0b3c46;
+
+  --leaf: #1f8a5b; /* graphics only (white text on it is 4.33, below AA) */
+  --leaf-text: #17744c; /* on white 5.77; white on it 5.77 */
+  --leaf-tint: #e6f4ec; /* leaf-text on it 5.09 */
+
+  --assume-bg: #fff3d6;
+  --assume-text: #7a4f00; /* 6.46 */
+  --assume-border: #b07a0e; /* was #c98a12 (2.67): 3.38 on assume-bg */
+
+  --over-border: #d2452e; /* 4.53 on white */
+  --over-text: #c23a24; /* 4.96 on over-bg, 5.35 on white */
+  --over-bg: #fff4f1;
+
+  --on-dark-muted: #a9c4c9; /* 6.53 on deep peacock */
+
+  --font-display: "Bricolage Grotesque", "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-deva: "Yatra One", "Bricolage Grotesque", serif;
+
+  --radius-s: 8px;
+  --radius-m: 14px;
+  --radius-l: 22px;
+  --shadow-card: 0 1px 2px rgb(11 60 70 / 0.06), 0 8px 24px rgb(11 60 70 / 0.08);
+  --shadow-raised: 0 12px 40px rgb(11 60 70 / 0.18);
+  --focus: 0 0 0 3px var(--surface), 0 0 0 6px var(--peacock);
+  --content: 1120px;
+
+  /* hatching = "estimate" everywhere (bars, cost badges); solid = "from tool" */
+  --hatch: repeating-linear-gradient(
+    135deg,
+    rgb(255 255 255 / 0.55) 0 4px,
+    transparent 4px 8px
+  );
+}
